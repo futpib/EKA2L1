@@ -71,6 +71,34 @@ TEST_CASE("Virtual timer supports cancellation and callbacks scheduling callback
     REQUIRE_FALSE(timer.advance_to_next_event());
 }
 
+TEST_CASE("Virtual timer preserves equal deadlines and cancellation order", "timing") {
+    benchmark_environment environment;
+    eka2l1::ntimer timer(1000000);
+    timer.reset();
+    std::vector<std::uint64_t> fired;
+    const int evt = timer.register_event("ties", [&](std::uint64_t data, int late) {
+        REQUIRE(late == 0);
+        fired.push_back(data);
+        if (data == 3) timer.schedule_event(0, evt, 4);
+    });
+    timer.schedule_event_at(10, evt, 1);
+    timer.schedule_event_at(5, evt, 5);
+    timer.schedule_event_at(10, evt, 2);
+    timer.schedule_event_at(20, evt, 6);
+    timer.schedule_event_at(10, evt, 3);
+    timer.schedule_event_at(10, evt, 7);
+    timer.schedule_event_at(15, evt, 7);
+    REQUIRE(timer.unschedule_event(evt, 7)); // First match in descending order.
+    REQUIRE(timer.advance_to_next_event());
+    REQUIRE(fired == std::vector<std::uint64_t>{5});
+    REQUIRE(timer.advance_to_next_event());
+    REQUIRE(fired == std::vector<std::uint64_t>{5, 7, 3, 4, 2, 1});
+    REQUIRE(timer.advance_to_next_event());
+    REQUIRE(timer.microseconds() == 20);
+    REQUIRE(fired.back() == 6);
+    REQUIRE_FALSE(timer.advance_to_next_event());
+}
+
 TEST_CASE("Rounded User After leaves earlier events in order", "timing") {
     benchmark_environment environment;
     eka2l1::ntimer timer(1000000);

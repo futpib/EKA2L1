@@ -241,10 +241,6 @@ namespace eka2l1 {
             event evt = std::move(events_.back());
             events_.pop_back();
 
-            std::stable_sort(events_.begin(), events_.end(), [](const event &lhs, const event &rhs) {
-                return lhs.event_time > rhs.event_time;
-            });
-
             unq.unlock();
 
             if (event_types_[evt.event_type].callback) {
@@ -275,14 +271,19 @@ namespace eka2l1 {
         evt.event_type = event_type;
         evt.event_user_data = userdata;
 
-        bool should_nof = (events_.empty()) || (events_.back().event_time > evt.event_time);
-        events_.push_back(evt);
+        // The earliest event is at the back. Insert after existing equal
+        // deadlines to keep the original newest-first order, even when a
+        // callback schedules a new event for the current virtual time.
+        const bool earlier = events_.empty() || events_.back().event_time > deadline;
+        if (events_.empty() || events_.back().event_time >= deadline) {
+            events_.push_back(evt);
+        } else {
+            const auto position = std::upper_bound(events_.begin(), events_.end(), deadline,
+                [](std::uint64_t time, const event &queued) { return time > queued.event_time; });
+            events_.insert(position, evt);
+        }
 
-        std::stable_sort(events_.begin(), events_.end(), [](const event &lhs, const event &rhs) {
-            return lhs.event_time > rhs.event_time;
-        });
-
-        if (should_nof) {
+        if (earlier) {
             new_event_evt_.set();
         }
     }
@@ -295,11 +296,6 @@ namespace eka2l1 {
 
         if (res != events_.end()) {
             events_.erase(res);
-
-            std::stable_sort(events_.begin(), events_.end(), [](const event &lhs, const event &rhs) {
-                return lhs.event_time > rhs.event_time;
-            });
-
             return true;
         }
 
