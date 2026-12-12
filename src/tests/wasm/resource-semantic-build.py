@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--emxx', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--optimizer-loader', type=Path)
+    parser.add_argument('--wasm', action='store_true',
+                        help='Build the unshared Wasm CPU fixture with native Wasm exceptions')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -78,10 +80,12 @@ def main():
                 pin(file)
             env['NODE_OPTIONS'] = '--import=' + json.dumps(str(loader))
             report['optimizer_setup'] = {'node_options': env['NODE_OPTIONS'], 'files': {key: value for key, value in pins.items() if str(loader.parent) in key}}
-        flags = ['-std=gnu++20', '-O3', '-fexceptions']
+        flags = ['-std=gnu++20', '-O3', '-fwasm-exceptions' if args.wasm else '-fexceptions']
         flags += ['-DEKA2L1_' + name + '=1' for name in ['COOPERATIVE_JS', 'COUNTED_JS', 'COUNTED_LOOP_JS', 'COUNTED_REGION_JS', 'WORD_INCREMENT_JS', 'PACKED_PIXEL_JS', 'COUNTED_DIRECT_JS']]
         flags += ['-I' + str(directory) for directory in includes]
-        flags += ['-Wl,--start-group', *[str(out / 'configured-build' / name) for name in libraries], '-Wl,--end-group', '--no-entry', '-sWASM=0', '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=web,node', '-sINITIAL_MEMORY=134217728', '-sALLOW_MEMORY_GROWTH=0', '-sASSERTIONS=1', '-sABORTING_MALLOC=0', '-sDISABLE_EXCEPTION_CATCHING=0', '-sEXPORTED_FUNCTIONS=_malloc,_free', '-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString']
+        flags += ['-Wl,--start-group', *[str(out / 'configured-build' / name) for name in libraries], '-Wl,--end-group', '--no-entry', f'-sWASM={int(args.wasm)}', '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=web,node', '-sINITIAL_MEMORY=134217728', '-sALLOW_MEMORY_GROWTH=0', '-sASSERTIONS=1', '-sABORTING_MALLOC=0', '-sEXPORTED_FUNCTIONS=_malloc,_free', '-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString']
+        if not args.wasm:
+            flags.append('-sDISABLE_EXCEPTION_CATCHING=0')
         command = [str(emxx), str(HERE / 'resource-semantic-fixture.cpp'), *map(str, source_files), *flags, '-o', str(out / 'fixture.mjs')]
         report.update(command=command, configured_input_origins=origins, inputs=pins)
         result = subprocess.run(command, env=env, capture_output=True, timeout=600)
@@ -90,15 +94,19 @@ def main():
         if result.returncode:
             raise RuntimeError('Actual CPU fixture build failed; see ' + str(out / 'build.log'))
         module = out / 'fixture.mjs'
-        raw = module.read_text()
-        (out / 'fixture-raw.mjs').write_text(raw)
-        lookup = 'function findWasmBinary(){if(Module["locateFile"]){return locateFile("fixture.wasm")}return new URL("fixture.wasm",import.meta.url).href}'
-        if raw.count(lookup) != 1:
-            raise ValueError('Unknown ordinary JavaScript module glue')
-        final = raw.replace(lookup, 'function findWasmBinary(){return ""}').replace('WebAssembly', 'GeneratedJsRuntime')
-        if re.search(r'WebAssembly|SharedArrayBuffer|new\s+(?:Shared)?Worker\s*\(', final):
-            raise ValueError('Forbidden runtime authority in CPU fixture')
-        module.write_text(final)
+        if args.wasm:
+            if not (out / 'fixture.wasm').read_bytes().startswith(b'\0asm\x01\0\0\0'):
+                raise ValueError('Missing CPU fixture Wasm binary')
+        else:
+            raw = module.read_text()
+            (out / 'fixture-raw.mjs').write_text(raw)
+            lookup = 'function findWasmBinary(){if(Module["locateFile"]){return locateFile("fixture.wasm")}return new URL("fixture.wasm",import.meta.url).href}'
+            if raw.count(lookup) != 1:
+                raise ValueError('Unknown ordinary JavaScript module glue')
+            final = raw.replace(lookup, 'function findWasmBinary(){return ""}').replace('WebAssembly', 'GeneratedJsRuntime')
+            if re.search(r'WebAssembly|SharedArrayBuffer|new\s+(?:Shared)?Worker\s*\(', final):
+                raise ValueError('Forbidden runtime authority in CPU fixture')
+            module.write_text(final)
         for file, expected in pins.items():
             if sha(file) != expected:
                 raise ValueError('Consumed source changed: ' + file)

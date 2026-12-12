@@ -38,7 +38,7 @@ namespace eka2l1::arm::counted_js {
     bool bind_word_loop(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words,
                         std::size_t count, std::uint32_t function);
     bool bind_semantic(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words,
-                       std::size_t count, std::uint32_t function);
+                       std::size_t count, std::uint32_t function, bool thumb = false);
     void clear_semantics();
     void clear_loops();
     bool admit_loop(ARMul_State *cpu, std::uint32_t prefix, loop_admission &result);

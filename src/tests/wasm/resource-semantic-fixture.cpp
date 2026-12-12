@@ -62,6 +62,12 @@ EMSCRIPTEN_KEEPALIVE std::uint8_t *ref_map(unsigned base,unsigned size,unsigned 
 EMSCRIPTEN_KEEPALIVE void ref_register(unsigned i,unsigned v){if(i>=16)throw std::runtime_error("Invalid register");get().cpu.set_reg(i,v);}
 EMSCRIPTEN_KEEPALIVE void ref_cpsr(unsigned value){get().cpu.set_cpsr(value);}
 EMSCRIPTEN_KEEPALIVE ARMul_State *ref_state(){return matched_kernel_access::state(get().cpu);}
+EMSCRIPTEN_KEEPALIVE unsigned guard_run(unsigned budget,unsigned function){
+ result.clear();
+ try{return semantic_js::execute(ref_state(),budget,function);}
+ catch(const std::exception &error){result=error.what();return 0xffffffffu;}
+}
+EMSCRIPTEN_KEEPALIVE const char *guard_error(){return result.c_str();}
 EMSCRIPTEN_KEEPALIVE void ref_trace(unsigned enabled){auto &f=get();if(enabled)f.callbacks<true>();else f.callbacks<false>();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();counted_js::enabled=loop_js::enabled=region_js::enabled=word_increment::enabled=direct_js::enabled=false;f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_counted_run(unsigned budget){auto &f=get();loop_js::enabled=region_js::enabled=word_increment::enabled=direct_js::enabled=false;if(!counted_js::enabled)throw std::runtime_error("Counted route is not configured");f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}

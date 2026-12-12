@@ -533,12 +533,12 @@ namespace eka2l1::arm::counted_js {
         return false;
     }
     bool bind_semantic(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words,
-            std::size_t count, std::uint32_t function) {
+            std::size_t count, std::uint32_t function, bool thumb) {
 #if defined(EKA2L1_COUNTED_DIRECT_JS)
         direct_js::require_idle();
 #endif
         if (!enabled || !words || !count || function >= 0x40000000u) return false;
-        for (auto &item : entries) if (item.asid == asid && item.pc == pc && !item.thumb
+        for (auto &item : entries) if (item.asid == asid && item.pc == pc && item.thumb == thumb
                 && item.words.size() == count && std::equal(item.words.begin(), item.words.end(), words)) {
             if (item.loop_function != ~std::uint32_t(0) || item.region_index != ~std::uint32_t(0)) return false;
             item.loop_function = function | 0x40000000u;

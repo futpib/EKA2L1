@@ -542,7 +542,7 @@ namespace eka2l1::arm::loop_js {
     }
     std::uint32_t execute_admitted(ARMul_State *cpu, std::uint32_t prefix,
             const counted_js::loop_admission &proof) {
-        if (!enabled || !invoke || cpu->TFlag || (!cpu->NirqSig && !(cpu->Cpsr & 0x80))) return 0;
+        if (!enabled || !invoke || (cpu->TFlag && !proof.semantic) || (!cpu->NirqSig && !(cpu->Cpsr & 0x80))) return 0;
         auto *mapping = cpu->parent()->code_mapping_generation;
         if (proof.word_memory && !mapping) return 0;
         const auto remaining = static_cast<std::uint32_t>(std::min<std::uint64_t>(
