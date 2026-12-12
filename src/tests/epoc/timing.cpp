@@ -49,6 +49,35 @@ TEST_CASE("Virtual timer advances by instructions and skips idle time", "timing"
     REQUIRE_FALSE(timer.advance_to_next_event());
 }
 
+TEST_CASE("Deterministic instruction windows stop before a timer can fire", "timing") {
+    benchmark_environment environment;
+    eka2l1::ntimer timer(484000000);
+    timer.reset();
+    int fired = 0;
+    const auto event = timer.register_event("window", [&](std::uint64_t, int) { ++fired; });
+    REQUIRE(timer.instructions_before_event(4840) == 4840);
+    timer.schedule_event_at(UINT64_MAX, event, 1);
+    REQUIRE(timer.instructions_before_event(UINT32_MAX) == UINT32_MAX);
+    timer.schedule_event(10, event, 2);
+    REQUIRE(timer.instructions_before_event(4840) == 4839);
+    REQUIRE(timer.instructions_before_event(1) == 1);
+    timer.advance_instructions(485);
+    REQUIRE(timer.microseconds() == 1);
+    REQUIRE(timer.instructions_before_event(UINT32_MAX) == 4354);
+    timer.set_paused(true);
+    REQUIRE(timer.instructions_before_event(4840) == 0);
+    timer.set_paused(false);
+    timer.advance_instructions(timer.instructions_before_event(4840));
+    REQUIRE(timer.instructions_before_event(1) == 0);
+    REQUIRE(fired == 0);
+    timer.advance_instructions(1);
+    REQUIRE(fired == 1);
+    REQUIRE(timer.instructions_before_event(4840) == 4840);
+    timer.schedule_event(0, event, 3);
+    REQUIRE(timer.instructions_before_event(1) == 0);
+    REQUIRE(fired == 1);
+}
+
 TEST_CASE("Virtual timer supports cancellation and callbacks scheduling callbacks", "timing") {
     benchmark_environment environment;
     eka2l1::ntimer timer(1000000);

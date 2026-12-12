@@ -159,6 +159,8 @@ namespace eka2l1 {
         std::optional<std::uint64_t> advance();
 
         bool deterministic() const { return deterministic_; }
+        // Remaining deterministic work strictly before the next callback.
+        std::uint32_t instructions_before_event(std::uint32_t cap);
         void advance_instructions(std::uint64_t instructions);
         bool advance_to_next_event(std::uint64_t maximum_delta = UINT64_MAX);
         // Paced count-free execution samples host time at scheduler boundaries.

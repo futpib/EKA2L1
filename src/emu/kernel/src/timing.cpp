@@ -164,6 +164,19 @@ namespace eka2l1 {
         return teletimer_->microseconds();
     }
 
+    std::uint32_t ntimer::instructions_before_event(std::uint32_t cap) {
+        if (!deterministic_ || should_paused_) return 0;
+        const std::lock_guard<std::mutex> guard(lock_);
+        if (events_.empty()) return cap;
+        const auto now = microseconds(), next = events_.back().event_time;
+        const auto cycles_per_us = CPU_HZ_ / 1000000;
+        if (next <= now || !cycles_per_us || cycle_remainder_ >= cycles_per_us) return 0;
+        // Compare in microseconds first. Far-future deadlines can overflow
+        // when converted to cycles even though the requested cap is small.
+        if (next - now > (cycle_remainder_ + cap) / cycles_per_us) return cap;
+        return static_cast<std::uint32_t>((next - now) * cycles_per_us - cycle_remainder_ - 1);
+    }
+
     void ntimer::advance_instructions(std::uint64_t instructions) {
         common::benchmark::instructions += instructions;
         cycle_remainder_ += instructions;
