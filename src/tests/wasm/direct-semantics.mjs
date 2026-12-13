@@ -133,6 +133,7 @@ try {
         m.semanticFactory = api => {
             env = api;
             return {abi,entries:entries.map(item=>({...item,execute(...args){
+                assert.equal(args[3],item.asid);
                 hits++;
                 return action(...args);
             }}))};
@@ -171,6 +172,50 @@ try {
     assert.match(m.__semanticError,/Invalid semantic factory/);
     seed();
     assert.equal(m._guard_run(2,0),0);
+
+    // Two address spaces can select different entries in the same
+    // code. Changing an out-of-line source only invalidates its owner.
+    const graphics = {...row,asid:2,starts:Uint8Array.of(0,1,0,0),sources:row.sources.slice(0,1)};
+    assert.equal(bind([row,graphics]),2,m.__semanticError);
+    const calls = [];
+    action = (owner,budget,generation,space) => {
+        calls.push(space);
+        return budget;
+    };
+    seed();
+    assert.equal(m._guard_run(2,0),2);
+    m._ref_asid(2);
+    assert.equal(m._guard_run(2,0),0);
+    assert.equal(m._guard_run(2,1),0);
+    m._ref_register(15,base+4);
+    assert.equal(m._guard_run(2,1),2);
+    assert.equal(m._guard_run(2,0),0);
+    m._ref_asid(1);
+    assert.equal(m._guard_run(2,1),0);
+    w[code+1024]^=1;
+    seed();
+    assert.equal(m._guard_run(2,0),0);
+    m._ref_asid(2);
+    m._ref_register(15,base+4);
+    assert.equal(m._guard_run(2,1),2);
+    w[code+1024]^=1;
+    w[code+1]^=1;
+    m._ref_generation();
+    assert.equal(m._guard_run(2,1),0);
+    w[code+1]^=1;
+    m._ref_clear_code();
+    assert.equal(m._ref_run(2),2);
+    assert.deepEqual(calls,[1,2,2,2]);
+    const shifted = {asid:2,pc:base+4,words:[words[1]],sources:[row.sources[0]]};
+    const other = {asid:2,pc:base+4,mappedCode:{bytes:4,sha256:'0'.repeat(64)}};
+    const sameSpace = {...shifted,asid:1,starts:Uint8Array.of(1),sources:[{pc:base+4,words:[words[1]]}]};
+    for(const invalid of [[row,graphics,{...row,asid:3}],[row,sameSpace],
+        [graphics,shifted],[shifted,graphics],[graphics,other],[other,graphics]]){
+        assert.equal(bind(invalid),-1);
+        assert.match(m.__semanticError,/registration refused/);
+    }
+    seed();
+    assert.equal(m._guard_run(2,1),0);
 
     // A service supplies its own code after installation. Only this exact
     // single-page body in the selected address space may enter the helper.

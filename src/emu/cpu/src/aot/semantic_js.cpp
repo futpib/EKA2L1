@@ -19,6 +19,7 @@ namespace eka2l1::arm::semantic_js {
         std::uint32_t pc;
         std::vector<std::uint32_t> words;
     };
+    struct program_index;
     struct record {
         std::uint32_t asid, pc, function;
         std::vector<source_record> sources;
@@ -29,6 +30,7 @@ namespace eka2l1::arm::semantic_js {
         std::array<std::uint32_t, exit_limit> exits;
         std::size_t exit_count;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+        const program_index *program = nullptr;
         std::size_t mapped_bytes = 0;
         std::array<std::uint8_t, 32> sha256{};
 #endif
@@ -67,7 +69,14 @@ namespace eka2l1::arm::semantic_js {
             return space == asid && !(address & 3u) && offset < starts.size() && starts[offset];
         }
     };
-    static program_index program;
+    // One index for the application and one for a phone service. Each
+    // lives in its own address space and authenticates its own source.
+    static std::array<program_index, 2> programs;
+    static std::uint32_t indexed_function(std::uint32_t space, std::uint32_t pc) {
+        for (const auto &program : programs)
+            if (program.contains(space, pc)) return program.function;
+        return function_bit;
+    }
     static std::array<std::uint8_t, 64> entries{};
     static_assert(entry_limit < entries.size(), "Linear probing needs a free slot");
     static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
@@ -110,8 +119,9 @@ namespace eka2l1::arm::semantic_js {
                 next.push_back({begin, bytes});
         };
 #if defined(EKA2L1_DIRECT_SEMANTICS)
-        add(reinterpret_cast<std::uintptr_t>(&program), sizeof(program));
-        add(reinterpret_cast<std::uintptr_t>(program.starts.data()), program.starts.capacity());
+        add(reinterpret_cast<std::uintptr_t>(programs.data()), sizeof(programs));
+        for (const auto &program : programs)
+            add(reinterpret_cast<std::uintptr_t>(program.starts.data()), program.starts.capacity());
         add(reinterpret_cast<std::uintptr_t>(entries.data()), sizeof(entries));
 #endif
         add(reinterpret_cast<std::uintptr_t>(records.data()), records.capacity() * sizeof(record));
@@ -160,7 +170,7 @@ namespace eka2l1::arm::semantic_js {
         if (active) throw std::runtime_error("Semantic installation during execution");
         protected_spans_dirty = true;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
-        program = {};
+        programs = {};
         entries.fill(0);
         ++epoch;
 #endif
@@ -233,7 +243,7 @@ namespace eka2l1::arm::semantic_js {
     bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::size_t bytes, const std::uint8_t *sha256,
             std::uint32_t function, executor invoke, bool diagnostics) {
         if (!sha256 || !bytes || (bytes & 3u) || bytes > 4096 - (pc & 4095u)
-            || function != records.size() || program.contains(asid, pc)
+            || function != records.size() || indexed_function(asid, pc) != function_bit
             || !can_install(asid, pc, function, invoke, false)) return false;
         record item{asid, pc, function, {}, invoke, diagnostics, true, false, {}, 0};
         item.mapped_bytes = bytes;
@@ -250,7 +260,13 @@ namespace eka2l1::arm::semantic_js {
             || !std::any_of(sources, sources + count, [&](const auto &span) { return covers(span, pc, words, length, thumb); }))
             return false;
         if (starts || extent) {
-            if (!starts || !extent || extent > 131072 || thumb || exit_count || !program.starts.empty()) return false;
+            if (!starts || !extent || extent > 131072 || thumb || exit_count) return false;
+            auto available = programs.end();
+            for (auto it = programs.begin(); it != programs.end(); ++it) {
+                if (it->starts.empty()) { available = it; break; }
+                if (it->asid == asid) return false;
+            }
+            if (available == programs.end()) return false;
             // The dense index covers only a contiguous prefix. Extra spans
             // authenticate any out-of-line functions used inside these blocks.
             std::size_t end = 0;
@@ -263,9 +279,10 @@ namespace eka2l1::arm::semantic_js {
             program_index index{pc, asid, function, {starts, starts + extent}};
             for (const auto &item : records) if (index.contains(item.asid, item.pc)) return false;
             if (!install_record(131072, asid, pc, function, sources, count, invoke, diagnostics, true, nullptr, 0, false)) return false;
-            program = std::move(index);
+            *available = std::move(index);
+            records.back().program = &*available;
         } else {
-            if (program.contains(asid, pc) || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
+            if (indexed_function(asid, pc) != function_bit || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
                     exits, exit_count, thumb)) return false;
             index_entry(pc, function);
         }
@@ -279,10 +296,8 @@ namespace eka2l1::arm::semantic_js {
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix) {
         if (prefix >= cpu->NumInstrsToExecute || cpu->NumInstrsToExecute > quantum_window::quantum || records.empty()) return false;
         const auto pc = cpu->Reg[15], space = cpu->instruction_cache_asid;
-        std::uint32_t function;
-        if (!cpu->TFlag && program.contains(space, pc)) {
-            function = program.function;
-        } else {
+        auto function = cpu->TFlag ? function_bit : indexed_function(space, pc);
+        if (function == function_bit) {
             auto i = slot(pc);
             for (;;) {
                 const auto key = entries[i];
@@ -358,9 +373,9 @@ namespace eka2l1::arm::semantic_js {
         const auto index = function;
         const auto *found = &records[index];
         const auto pc = cpu->Reg[15];
-        const bool indexed = program.function == function;
+        const bool indexed = found->program != nullptr;
         if (found->function != function || found->asid != cpu->instruction_cache_asid || found->thumb != bool(cpu->TFlag)
-            || (indexed ? !program.contains(found->asid, pc) : found->pc != pc)) return 0;
+            || (indexed ? !found->program->contains(found->asid, pc) : found->pc != pc)) return 0;
         auto *accepted = &proofs[index];
         if (accepted->cpu != cpu) {
             *accepted = {};
