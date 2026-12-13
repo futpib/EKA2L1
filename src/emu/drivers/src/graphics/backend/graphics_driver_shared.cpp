@@ -22,13 +22,11 @@
 #include <common/platform.h>
 
 #include <cstdint>
-#if defined(__wasm_simd128__)
-#include <wasm_simd128.h>
-#endif
 #include <limits>
 #include <vector>
 
 #include <drivers/graphics/backend/graphics_driver_shared.h>
+#include <drivers/graphics/bitmap_channels.h>
 #include <drivers/graphics/buffer.h>
 #include <drivers/graphics/shader.h>
 
@@ -380,36 +378,14 @@ namespace eka2l1::drivers {
                 }
             }
             upload_data = swapped_data.data();
-        } else if (data && (data_format == texture_format::bgra || data_format == texture_format::bgr)) {
-            const int bpp_bytes = (data_format == texture_format::bgra) ? 4 : 3;
-            const std::size_t pixel_count = dim.x * dim.y;
-            swapped_data.resize(pixel_count * bpp_bytes);
-            const std::uint8_t *src = reinterpret_cast<const std::uint8_t *>(data);
-            std::size_t i = 0;
-#if defined(__wasm_simd128__)
-            if (bpp_bytes == 4) {
-                const auto swap = [&](std::size_t pos) {
-                    const auto v = wasm_v128_load(src + pos);
-                    wasm_v128_store(swapped_data.data() + pos,
-                        wasm_i8x16_shuffle(v, v, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15));
-                };
-                for (; i + 16 <= pixel_count; i += 16) {
-                    swap(i * 4);
-                    swap(i * 4 + 16);
-                    swap(i * 4 + 32);
-                    swap(i * 4 + 48);
-                }
-            }
-#endif
-            for (; i < pixel_count; i++) {
-                const std::size_t off = i * bpp_bytes;
-                swapped_data[off + 0] = src[off + 2]; // R <- B
-                swapped_data[off + 1] = src[off + 1]; // G <- G
-                swapped_data[off + 2] = src[off + 0]; // B <- R
-                if (bpp_bytes == 4) {
-                    swapped_data[off + 3] = src[off + 3]; // A <- A
-                }
-            }
+        } else if (data && (bmp->bpp == 24 || data_format == texture_format::bgra)) {
+            // Strict GLES uses GL_RGB for Color16M even though the guest stores BGR.
+            if (dim.x <= 0 || dim.y <= 0) return;
+            const auto *src = static_cast<const std::uint8_t *>(data);
+            const bool converted = bmp->bpp == 24
+                ? swap_bitmap_channels<3>(swapped_data, src, size, dim.x, dim.y, pixels_per_line)
+                : swap_bitmap_channels<4>(swapped_data, src, size, dim.x, dim.y, pixels_per_line);
+            if (!converted) return;
             upload_data = swapped_data.data();
         }
 

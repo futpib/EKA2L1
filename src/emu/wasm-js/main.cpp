@@ -597,6 +597,9 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_js_launch(std::uint32_t uid) {
                 state->graphics->update_surface_size(size);
                 builder.set_swapchain_size(size);
                 const auto draw_texture = [&]() {
+                    // A mode change invalidates the direct blit. Apply the queued
+                    // canvas resize before setting the new presentation viewport.
+                    builder.bind_bitmap(0);
                     builder.backup_state();
                     for (const auto feature : {drivers::graphics_feature::cull, drivers::graphics_feature::depth_test,
                         drivers::graphics_feature::blend, drivers::graphics_feature::stencil_test,
