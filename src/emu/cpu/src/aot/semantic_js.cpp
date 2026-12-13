@@ -263,15 +263,16 @@ namespace eka2l1::arm::semantic_js {
     }
     bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::uint32_t bytes, const std::uint8_t *sha256,
             std::uint32_t function, executor invoke, bool diagnostics, const mapped_span *extra, std::size_t extra_count,
-            const std::uint32_t *exits, std::size_t exit_count) {
+            const std::uint32_t *exits, std::size_t exit_count, bool thumb) {
         if (!sha256 || extra_count > 31 || (extra_count && !extra)
-            || exit_count > exit_limit || (exit_count && !exits)
+            || exit_count > exit_limit || (exit_count && (!exits || thumb))
             || function != records.size() || indexed_function(asid, pc) != function_bit
-            || !can_install(asid, pc, function, invoke, false)) return false;
-        record item{asid, pc, function, {}, invoke, diagnostics, true, false, {}, 0};
+            || !can_install(asid, pc, function, invoke, thumb)) return false;
+        record item{asid, pc, function, {}, invoke, diagnostics, true, thumb, {}, 0};
+        const auto mask = thumb ? 1u : 3u;
         for (std::size_t i = 0; i <= extra_count; ++i) {
             const auto span = i ? extra[i - 1] : mapped_span{pc, bytes};
-            if (!span.bytes || ((span.pc | span.bytes) & 3u) || span.bytes > 4096 - (span.pc & 4095u)) return false;
+            if (!span.bytes || ((span.pc | span.bytes) & mask) || span.bytes > 4096 - (span.pc & 4095u)) return false;
             for (const auto &prior : item.mapped) {
                 if (std::uint64_t(span.pc) + span.bytes > prior.pc && std::uint64_t(prior.pc) + prior.bytes > span.pc) return false;
             }

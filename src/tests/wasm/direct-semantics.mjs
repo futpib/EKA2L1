@@ -224,7 +224,7 @@ try {
     const mapped = {pc:base,asid:1,mappedCode:{sha256,bytes:bytes.length}};
     const badMapped = [
         [mapped,mapped], [row,mapped], [mapped,row],
-        ...[{thumb:true},{words:[words[0]]},{starts:row.starts},{sources:row.sources},{exits:[]},
+        ...[{thumb:true,exits:[base+4]},{words:[words[0]]},{starts:row.starts},{sources:row.sources},{exits:[]},
             {pc:base+2},{pc:base+4092},{mappedCode:null}].map(change=>[{...mapped,...change}]),
         ...[0,-1,6,4097,0x100000000,1.5].map(bytes=>[{...mapped,mappedCode:{sha256,bytes}}]),
         ...['',sha256.slice(1),sha256+'f','z'.repeat(64),null].map(hash=>[{...mapped,mappedCode:{bytes:540,sha256:hash}}])
@@ -261,6 +261,29 @@ try {
     bytes[539] ^= 1;
     assert.equal(m._guard_run(2,0),2);
     m._ref_asid(2);
+    assert.equal(m._guard_run(2,0),0);
+    seed();
+    // A Thumb loop can straddle a page and depend on a second subroutine.
+    // Check unaligned halfword boundaries and every byte on a warm mapping.
+    const fragments = [{pc:base+4096,bytes:6},{pc:base+14,bytes:2}];
+    const pieces = [4094,4095,4096,4097,4098,4099,4100,4101,14,15];
+    const sample = {pc:base+4094,asid:1,thumb:true,mappedCode:{bytes:2,extra:fragments,
+        sha256:createHash('sha256').update(Uint8Array.from(pieces,i=>m.HEAPU8[code*4+i])).digest('hex')}};
+    for(const change of [{thumb:false},{pc:base+4095},{exits:[base+4096]},
+            {mappedCode:{...sample.mappedCode,bytes:1}}, {mappedCode:{...sample.mappedCode,bytes:4}},
+            {mappedCode:{...sample.mappedCode,extra:[{pc:base+63,bytes:2}]}}]){
+        assert.equal(bind([{...sample,...change}]),-1);
+    }
+    assert.equal(bind([sample]),1,m.__semanticError);
+    seed(sample.pc);
+    assert.equal(m._guard_run(2,0),2);
+    for(const offset of pieces){
+        m.HEAPU8[code*4+offset] ^= 1;
+        assert.equal(m._guard_run(2,0),0);
+        m.HEAPU8[code*4+offset] ^= 1;
+        assert.equal(m._guard_run(2,0),2);
+    }
+    w[(cpu+env.geometry[7])>>>2] = 0;
     assert.equal(m._guard_run(2,0),0);
     seed();
     // A mapped helper that reaches another routine depends on all its

@@ -61,10 +61,11 @@ EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_repeat(ARMul_State *cpu, unsigned 
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind_mapped(unsigned asid, unsigned pc, unsigned bytes,
         const std::uint8_t *sha256, unsigned function, int diagnostics,
         const eka2l1::arm::semantic_js::mapped_span *extra, unsigned extra_count,
-        const unsigned *exits, unsigned exit_count) {
+        const unsigned *exits, unsigned exit_count, int thumb) {
+    if (thumb != 0 && thumb != 1) return 0;
     static_assert(sizeof(eka2l1::arm::semantic_js::mapped_span) == 8);
     return eka2l1::arm::semantic_js::bind_mapped(asid, pc, bytes, sha256, function,
-        execute_semantic, diagnostics != 0, extra, extra_count, exits, exit_count);
+        execute_semantic, diagnostics != 0, extra, extra_count, exits, exit_count, thumb != 0);
 }
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
         unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics,
@@ -135,7 +136,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                 const exitPointer = exits.length ? put(exits) : 0;
                 if (row.mappedCode !== undefined) {
                     const code = row.mappedCode;
-                    if (!direct || !boundaries || row.thumb || row.words !== undefined || row.sources !== undefined
+                    if (!direct || !boundaries || row.words !== undefined || row.sources !== undefined
                         || (row.exits !== undefined && !exits.length) || row.starts !== undefined || !code || !integer(code.bytes)
                         || typeof code.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(code.sha256))
                         throw Error('Invalid mapped ARM loop');
@@ -148,7 +149,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                     const digest = Uint8Array.from(code.sha256.match(/../g), pair => parseInt(pair, 16));
                     if (!Module['_eka2l1_semantic_bind_mapped'](row.asid, row.pc, code.bytes,
                         put(Array.from(new Uint32Array(digest.buffer))), index, diagnostics, spans.length ? put(spans) : 0, extra.length,
-                        exitPointer, exits.length))
+                        exitPointer, exits.length, row.thumb ? 1 : 0))
                         throw Error('Mapped ARM registration refused');
                     continue;
                 }
