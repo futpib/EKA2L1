@@ -45,6 +45,12 @@
 #elif EKA2L1_PLATFORM(EMSCRIPTEN)
 #include <emscripten/html5_webgl.h>
 #include <emscripten/emscripten.h>
+#if defined(EKA2L1_COOPERATIVE_JS) && defined(__wasm_simd128__)
+EM_JS(void, invalidate_panel_transfer, (), {
+    const panel = Module['panelTransfer'];
+    if (panel) panel.ready = false;
+});
+#endif
 #if !defined(EKA2L1_COOPERATIVE_JS)
 #include <pthread.h>
 EM_JS(void, start_graphics_tasks, (int callback, void *driver), {
@@ -1986,6 +1992,9 @@ namespace eka2l1::drivers {
     }
 
     void ogl_graphics_driver::dispatch(command &cmd) {
+#if defined(EKA2L1_COOPERATIVE_JS) && defined(__wasm_simd128__)
+        if (cmd.opcode_ != graphics_driver_display) invalidate_panel_transfer();
+#endif
         switch (cmd.opcode_) {
         case graphics_driver_draw_bitmap: {
             draw_bitmap(cmd);

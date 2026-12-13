@@ -52,20 +52,28 @@ EM_JS(int, can_blit_canvas, (), {
 EM_JS(int, upload_bgra, (unsigned fbo, int width, int height, const void *data), {
     const gl = GLctx;
     const target = GL.framebuffers[fbo];
-    // Avoid changing state that belongs to the window compositor. In an
-    // unusual context the regular bitmap pipeline owns the transfer.
-    if (!target || gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) || gl.getParameter(gl.VERTEX_ARRAY_BINDING)
-        || gl.getParameter(gl.ACTIVE_TEXTURE) !== gl.TEXTURE0 || gl.getParameter(gl.UNPACK_ROW_LENGTH)
-        || gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING) || gl.getParameter(gl.UNPACK_SKIP_ROWS)
-        || gl.getParameter(gl.UNPACK_SKIP_PIXELS) || (width * 4) % gl.getParameter(gl.UNPACK_ALIGNMENT)
-        || gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL) || gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
-        || gl.getParameter(gl.SAMPLER_BINDING) || gl.isEnabled(gl.SCISSOR_TEST)
-        || gl.isEnabled(gl.BLEND) || gl.isEnabled(gl.CULL_FACE) || gl.isEnabled(gl.DEPTH_TEST)
-        || gl.isEnabled(gl.STENCIL_TEST) || gl.isEnabled(gl.RASTERIZER_DISCARD)) return 0;
-    const mask = gl.getParameter(gl.COLOR_WRITEMASK);
-    if (!mask[0] || !mask[1] || !mask[2] || !mask[3]) return 0;
+    if (!target || gl.isContextLost()) return 0;
     let panel = Module['panelTransfer'];
-    if (!panel || panel.gl !== gl || !gl.isProgram(panel.program)) {
+    // The dedicated player gives the emulator exclusive control of GL
+    // state. Subsequent full-panel transfers preserve the tested state.
+    // Recheck after any compositor command and on shared host canvases.
+    const reuse = Module['exclusiveWebGL'] === true && panel && panel.gl === gl && panel.ready
+        && panel.width === width && panel.height === height;
+    if (!reuse) {
+        // Avoid changing state that belongs to the window compositor. In an
+        // unusual context the regular bitmap pipeline owns the transfer.
+        if (gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) || gl.getParameter(gl.VERTEX_ARRAY_BINDING)
+            || gl.getParameter(gl.ACTIVE_TEXTURE) !== gl.TEXTURE0 || gl.getParameter(gl.UNPACK_ROW_LENGTH)
+            || gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING) || gl.getParameter(gl.UNPACK_SKIP_ROWS)
+            || gl.getParameter(gl.UNPACK_SKIP_PIXELS) || (width * 4) % gl.getParameter(gl.UNPACK_ALIGNMENT)
+            || gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL) || gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
+            || gl.getParameter(gl.SAMPLER_BINDING) || gl.isEnabled(gl.SCISSOR_TEST)
+            || gl.isEnabled(gl.BLEND) || gl.isEnabled(gl.CULL_FACE) || gl.isEnabled(gl.DEPTH_TEST)
+            || gl.isEnabled(gl.STENCIL_TEST) || gl.isEnabled(gl.RASTERIZER_DISCARD)) return 0;
+        const mask = gl.getParameter(gl.COLOR_WRITEMASK);
+        if (!mask[0] || !mask[1] || !mask[2] || !mask[3]) return 0;
+    }
+    if (!panel || panel.gl !== gl || (!reuse && !gl.isProgram(panel.program))) {
         const program = gl.createProgram();
         if (!program) return 0;
         for (const [kind, body] of [
@@ -86,6 +94,8 @@ EM_JS(int, upload_bgra, (unsigned fbo, int width, int height, const void *data),
         const texture = gl.createTexture();
         if (!texture) { gl.deleteProgram(program); return 0; }
         panel = Module['panelTransfer'] = {gl, program, texture, width: 0, height: 0};
+        if (Module['exclusiveWebGL'] === true)
+            gl.canvas.addEventListener('webglcontextlost', () => { panel.gl = null; }, {once: true});
     }
     const viewport = gl.getParameter(gl.VIEWPORT);
     const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM);
@@ -107,6 +117,7 @@ EM_JS(int, upload_bgra, (unsigned fbo, int width, int height, const void *data),
     gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, oldTexture);
+    panel.ready = Module['exclusiveWebGL'] === true;
     return 1;
 });
 #endif
