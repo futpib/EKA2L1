@@ -3,6 +3,10 @@
 // Slot counts include condition-failed ARM instructions, but exclude the caller
 // BL and import stub. The original unsigned/signed-positive division routines
 // share the same quotient tail within this decoder's bounded operand domain.
+function unsignedDivisionSlots(quotient) {
+    return quotient < 16 ? 16 : quotient < 256 ? 30 : quotient < 0x4000 ? 60 : 84;
+}
+
 export function originalDivision(dividend, divisor, signedPositive, previousR3, result) {
     if (!Number.isInteger(dividend) || dividend < 0 || dividend > 0xffffffff
         || !Number.isInteger(divisor) || divisor < 1 || divisor > 0x20000
@@ -17,8 +21,7 @@ export function originalDivision(dividend, divisor, signedPositive, previousR3, 
         slots = quotient < 2 ? 9 : quotient < 16 ? 20 : quotient < 256 ? 34
             : quotient < 0x4000 ? 64 : 88;
     } else {
-        slots = quotient < 16 ? 16 : quotient < 256 ? 30
-            : quotient < 0x4000 ? 60 : 84;
+        slots = unsignedDivisionSlots(quotient);
     }
     result[0] = quotient;
     result[1] = remainder;
@@ -35,16 +38,73 @@ export function originalDivision(dividend, divisor, signedPositive, previousR3, 
 // Views describe already-proved contiguous normal RAM, not a virtual-memory
 // resolver. Preview reads have no externally observable memory callbacks.
 export function createOriginalSymbolStep({registers, object, input, output, stack, codeBase}) {
-    const r = registers, o = object.view, s = stack.view, division = new Uint32Array(6);
+    const r = registers, o = object.view, s = stack.view;
     const decline = Symbol();
-    const word = offset => o.getUint32(offset, true);
-    const setWord = (offset, value) => o.setUint32(offset, value >>> 0, true);
+    // The frequency walk and cumulative updates visit up to 314 words
+    // per symbol. Use native indexing only for a complete aligned model.
+    const little = new Uint8Array(new Uint16Array([1]).buffer)[0];
+    const model = little && !(o.byteOffset & 3) && o.byteLength >= 0x5434
+        ? new Uint32Array(o.buffer, o.byteOffset, 0x5434 / 4) : null;
+    const word = model ? offset => model[offset >>> 2] : offset => o.getUint32(offset, true);
+    const setWord = model ? (offset, value) => { model[offset >>> 2] = value; }
+        : (offset, value) => o.setUint32(offset, value >>> 0, true);
     const stackWord = address => s.getUint32(address - stack.base, true);
     const setStackWord = (address, value) => s.setUint32(address - stack.base, value >>> 0, true);
+    const saved = new Uint32Array(13);
+    const residue = new Uint8Array(saved.buffer), stackBytes = new Uint8Array(s.buffer, s.byteOffset, s.byteLength);
     const readInput = address => {
         const index = address - input.base;
         if (index < 0 || index >= input.bytes.length) throw decline;
         return input.bytes[index];
+    };
+    // Each call starts from the live model. Reuse the arithmetic helpers
+    // across symbols without caching an interval across guest execution.
+    let low, high, value, mask, byte, cursor, cost, lastR1, lastIp, limit;
+    const validInterval = () => Number.isInteger(low) && Number.isInteger(high)
+        && Number.isInteger(value) && low >= 0 && low < high
+        && high <= 0x20000 && value >= low && value < high;
+    // These divisors are either positive integer interval lengths or
+    // unsigned model words. Only the last position division leaves a
+    // remainder and IP visible outside the original subroutines.
+    const divide = (a, b, position = false) => {
+        if (b < 1 || b > 0x20000) throw decline;
+        const q = Math.floor((a >>> 0) / b);
+        if (q >= 0x100000) throw decline;
+        cost += 1 + unsignedDivisionSlots(q);
+        if (cost > limit) throw decline;
+        if (position) {
+            lastR1 = (a >>> 0) - q * b;
+            lastIp = (((lastR1 + (q & 3) * b) >>> 1) - b) >>> 0;
+        }
+        return q;
+    };
+    const search = (offset, maximum, scaled) => {
+        let lo = 1, hi = maximum, iterations = 0;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if ((model ? model[(offset >>> 2) + mid] : word(offset + mid * 4)) > scaled) lo = mid + 1;
+            else hi = mid;
+            iterations++;
+        }
+        cost += 6 + iterations * 9;
+        return lo;
+    };
+    const normalize = () => {
+        let times = 0;
+        if (!validInterval()) throw decline;
+        for (;;) {
+            if (times > 32 || cost > limit) throw decline;
+            if (low >= 0x10000) {
+                low -= 0x10000; high -= 0x10000; value -= 0x10000; cost += 34;
+            } else if (low >= 0x8000 && high <= 0x18000) {
+                low -= 0x8000; high -= 0x8000; value -= 0x8000; cost += 42;
+            } else if (high <= 0x10000) cost += 38;
+            else { cost += low < 0x8000 ? 11 : 13; break; }
+            mask >>>= 1;
+            if (!mask) { byte = readInput(cursor++); mask = 128; }
+            low *= 2; high *= 2; value = value * 2 + ((byte & mask) ? 1 : 0); times++;
+        }
+        return times;
     };
     function execute(budget) {
         if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff
@@ -57,81 +117,45 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
             || word(0x54) !== base + 0xa5c || word(0x58) !== base + 0x4a60
             || word(0x5c) !== base + 0x4f48 || word(0x48) !== base + 0x5434
             || word(0x68) !== output.base || word(0x570) > 0x7ffe) return 0;
-        let low = word(0x78), high = word(0x7c), value = word(0x80);
-        let mask = word(0x6c), byte = word(0x70), cursor = word(0x64), normalizations = 0;
-        let cost = 0, lastR1 = 0, lastIp = 0;
-        const validInterval = () => Number.isInteger(low) && Number.isInteger(high)
-            && Number.isInteger(value) && low >= 0 && low < high
-            && high <= 0x20000 && value >= low && value < high;
+        low = word(0x78); high = word(0x7c); value = word(0x80);
+        mask = word(0x6c); byte = word(0x70); cursor = word(0x64);
+        limit = budget; cost = 0;
         if (!validInterval() || !word(0x570)) return 0;
-        const bit = () => {
-            mask >>>= 1;
-            if (!mask) { byte = readInput(cursor++); mask = 128; }
-            return (byte & mask) ? 1 : 0;
-        };
-        const divide = (a, b, previousR3) => {
-            try { cost += 1 + originalDivision(a >>> 0, b, false, previousR3, division); }
-            catch (error) { if (error instanceof RangeError) throw decline; throw error; }
-            if (cost > budget) throw decline;
-            lastR1 = division[1]; lastIp = division[4];
-            return division[0];
-        };
-        const search = (offset, maximum, scaled) => {
-            let lo = 1, hi = maximum, iterations = 0;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                if (word(offset + mid * 4) > scaled) lo = mid + 1;
-                else hi = mid;
-                iterations++;
-            }
-            cost += 6 + iterations * 9;
-            return lo;
-        };
-        const normalize = () => {
-            let times = 0;
-            if (!validInterval()) throw decline;
-            for (;;) {
-                if (times > 32 || cost > budget) throw decline;
-                if (low >= 0x10000) {
-                    low -= 0x10000; high -= 0x10000; value -= 0x10000; cost += 34;
-                } else if (low >= 0x8000 && high <= 0x18000) {
-                    low -= 0x8000; high -= 0x8000; value -= 0x8000; cost += 42;
-                } else if (high <= 0x10000) cost += 38;
-                else { cost += low < 0x8000 ? 11 : 13; break; }
-                low *= 2; high *= 2; value = value * 2 + bit(); times++;
-            }
-            return times;
-        };
+
         const range = high - low, sum = word(0x570);
         cost += 43;
-        const scaled = divide((value - low + 1) * sum - 1, range, value - low);
+        const scaled = divide((value - low + 1) * sum - 1, range);
         const symbol = search(0x570, 314, scaled), symbolCharacter = word(0x4f48 + symbol * 4);
-        if (symbolCharacter > 313 || !word(0x84 + symbol * 4)) return 0;
-        high = low + divide(range * word(0x570 + (symbol - 1) * 4), sum, base + 0x570 + symbol * 4);
-        low += divide(range * word(0x570 + symbol * 4), sum, word(0x570 + symbol * 4));
-        normalizations = normalize();
+        const frequency = word(0x84 + symbol * 4);
+        if (symbolCharacter > 313 || !frequency) return 0;
+        high = low + divide(range * word(0x570 + (symbol - 1) * 4), sum);
+        low += divide(range * word(0x570 + symbol * 4), sum);
+        const normalizations = normalize();
         const savedModelR4 = normalizations ? value : base + 0x570;
         let rank = symbol;
-        while (rank > 0 && word(0x84 + rank * 4) === word(0x84 + (rank - 1) * 4)) rank--;
+        if (model) {
+            while (rank > 0 && model[0x84 / 4 + rank - 1] === frequency) rank--;
+        } else {
+            while (rank > 0 && word(0x84 + (rank - 1) * 4) === frequency) rank--;
+        }
         if (rank < 1) return 0;
         const ties = symbol - rank, swapped = rank < symbol;
         const otherCharacter = swapped ? word(0x4f48 + rank * 4) : 0;
         if (otherCharacter > 313) return 0;
         cost += 23 + ties * 6 + (swapped ? 8 : 0) + rank * 5;
         let finalR1 = swapped ? symbolCharacter : base + 0x84 + symbol * 4;
-        let finalIp = 0xffffffff, finalLr = base + 0x84;
+        let finalIp = 0xffffffff;
         let length = 1, matchStart = 0, rawMatchStart = 0;
         if (symbolCharacter >= 256) {
             const positionRange = high - low, positionTotal = word(0xa5c);
             cost += 38;
-            const positionScaled = divide((value - low + 1) * positionTotal - 1, positionRange, value - low);
+            const positionScaled = divide((value - low + 1) * positionTotal - 1, positionRange);
             const position = search(0xa5c, 4096, positionScaled) - 1;
-            high = low + divide(positionRange * word(0xa5c + position * 4), positionTotal, word(0xa5c + position * 4));
-            low += divide(positionRange * word(0xa5c + (position + 1) * 4), positionTotal, word(0xa5c + (position + 1) * 4));
+            high = low + divide(positionRange * word(0xa5c + position * 4), positionTotal);
+            low += divide(positionRange * word(0xa5c + (position + 1) * 4), positionTotal, true);
             const positionNormalizations = normalize();
             finalR1 = positionNormalizations ? mask : lastR1;
             finalIp = lastIp;
-            finalLr = codeBase + (positionNormalizations ? 0x9534 : 0x94d4);
             rawMatchStart = (r[6] - position - 1) >>> 0; matchStart = rawMatchStart & 4095;
             length = symbolCharacter - 253;
             const odd = (length >>> 1) + ((count & 1) && (length & 1) ? 1 : 0);
@@ -141,16 +165,24 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
 
         // Publish the original callee stack residue once, after the budget and
         // complete normal-RAM operation are known to fit.
-        const saved = [r[4], r[5], r[6], r[7], r[8], r[10], fp, sp, codeBase + 0x9770, codeBase + 0x9334];
-        for (let i = 0; i < saved.length; i++) setStackWord(sp - 40 + i * 4, saved[i]);
-        setStackWord(sp - 52, savedModelR4); setStackWord(sp - 48, symbolCharacter); setStackWord(sp - 44, codeBase + 0x9444);
+        const match = symbolCharacter >= 256;
+        saved[0] = savedModelR4; saved[1] = symbolCharacter; saved[2] = codeBase + (match ? 0x949c : 0x9444);
+        saved[3] = match ? symbolCharacter : r[4]; saved[4] = r[5]; saved[5] = r[6];
+        saved[6] = r[7]; saved[7] = r[8]; saved[8] = r[10]; saved[9] = fp; saved[10] = sp;
+        saved[11] = codeBase + (match ? 0x9854 : 0x9770); saved[12] = codeBase + (match ? 0x9458 : 0x9334);
+        if (little) stackBytes.set(residue, sp - 52 - stack.base);
+        else for (let i = 0; i < saved.length; i++) setStackWord(sp - 52 + i * 4, saved[i]);
         if (swapped) {
             const other = otherCharacter;
             setWord(0x4f48 + rank * 4, symbolCharacter); setWord(0x4f48 + symbol * 4, other);
             setWord(0x4a60 + other * 4, symbol); setWord(0x4a60 + symbolCharacter * 4, rank);
         }
-        setWord(0x84 + rank * 4, word(0x84 + rank * 4) + 1);
-        for (let i = rank - 1; i >= 0; i--) setWord(0x570 + i * 4, word(0x570 + i * 4) + 1);
+        setWord(0x84 + rank * 4, frequency + 1);
+        if (model) {
+            for (let i = 0x570 / 4 + rank - 1; i >= 0x570 / 4; i--) model[i]++;
+        } else {
+            for (let i = rank - 1; i >= 0; i--) setWord(0x570 + i * 4, word(0x570 + i * 4) + 1);
+        }
         setWord(0x78, low); setWord(0x7c, high); setWord(0x80, value);
         setWord(0x6c, mask); setWord(0x70, byte); setWord(0x64, cursor);
         let ring = r[6], written = count, last = symbolCharacter;
@@ -164,9 +196,6 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
             o.setUint8(0x5434 + ring, last); ring = (ring + 1) & 4095; written++;
         }
         if (symbolCharacter >= 256) {
-            const positionSaved = [symbolCharacter, r[5], r[6], r[7], r[8], r[10], fp, sp, codeBase + 0x9854, codeBase + 0x9458];
-            for (let i = 0; i < positionSaved.length; i++) setStackWord(sp - 40 + i * 4, positionSaved[i]);
-            setStackWord(sp - 44, codeBase + 0x949c);
             r[0] = rawMatchStart; r[5] = matchStart; r[8] = length; r[9] = base + 0x5434; r[10] = length;
         } else r[0] = symbolCharacter;
         setWord(0x60, written); setStackWord(fp - 0x38, written);
