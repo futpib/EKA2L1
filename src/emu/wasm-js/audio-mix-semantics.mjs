@@ -1,7 +1,7 @@
 // Complete backedges of the authenticated original signed sample mixer.
 // Unsupported memory, short budgets and the exiting iteration use the CPU.
 export function createAudioMixFactory(entries){
- return ({geometry,shifterCarry,heap,resolve,diagnostics=false})=>{
+ return ({geometry,shifterCarry,heap,resolve,diagnostics=false,continuous,window})=>{
   const [size,reg,cpsr,n,z,c,v,t]=geometry;
   if(!Array.isArray(geometry)||geometry.length!==8||[...geometry,shifterCarry].some(x=>!Number.isSafeInteger(x)||x<0)
    ||(reg&3)||reg+64>size||[cpsr,n,z,c,v,t,shifterCarry].some(x=>(x&3)||x+4>size))throw Error('CPU geometry');
@@ -26,7 +26,39 @@ export function createAudioMixFactory(entries){
     const object=words[ri],bound=words[ri+4],limit=words[ri+8],volume=words[ri+9],source=words[ri+10];
     let dest=words[ri+5],index=words[ri+6],fraction=words[ri+12],count=0,samples=0,value;
     if((object&3)||(dest&1)||object>0xffffffaf)return 0;
-    while(samples<1024&&fraction<=bound){
+    // The common, monotone portion of this loop has one contiguous output,
+    // a read-only signed-byte interval and two phase words. Check all physical
+    // aliases first. The generic loop still handles exotic steps or mappings.
+    // Admit only disjoint runs whose input phase and output are contiguous.
+    // Publish every register and the final fractional position at the same
+    // non-exiting backedge as the single-sample path below.
+    if(continuous&&index+1<limit&&fraction<=bound){
+     budget=Math.max(budget,window(cpu));
+     const phase=pointer(object+0x50,false),position=pointer(object+0x4c,true);
+     if(phase&&position){
+      const step=words[phase>>>2],max=Math.min(1024,limit-1-index,Math.floor(budget/21),step?Math.floor((bound-fraction)/step)+1:1024);
+      const first=source+(fraction>>>16),last=source+((fraction+step*(max-1))>>>16),outLength=2*max;
+      const same=(p,len,q,bytes)=>p<q+bytes&&q<p+len;
+      const len=last-first+1;
+      if(max>=4&&last<=0xffffffff&&dest+outLength<=0xffffffff&&len>0){
+       const input=resolve(cpu,first,len,0)>>>0,output=resolve(cpu,dest,outLength,1)>>>0;
+       if(input&&output&&input+len<=bytes.length&&output+outLength<=bytes.length&&!(output&1)&&(resolve(cpu,dest,outLength,0)>>>0)===output
+        &&!same(input,len,position,4)&&!same(output,outLength,position,4)
+        &&!same(phase,4,position,4)&&!same(phase,4,output,outLength)&&!same(input,len,output,outLength)){
+        const start=input-(fraction>>>16),p=output>>>1;
+        for(;samples<max;samples++){
+         const mixed=(Math.imul(volume,bytes[start+(fraction>>>16)]<<24>>24)+(halves[p+samples]<<16>>16))|0;
+         const cost=mixed>32767?21:23;
+         if(count+cost>budget)break;
+         value=mixed>32767?32767:mixed< -32768?-32768:mixed;
+         halves[p+samples]=value;fraction=(fraction+step)>>>0;count+=cost;
+        }
+        if(samples){words[position>>>2]=fraction;dest=(dest+samples*2)>>>0;index+=samples;}
+       }
+      }
+     }
+    }
+    if(!samples)while(samples<1024&&fraction<=bound){
      const next=(index+1)>>>0;if(next>=limit)break;
      const src=pointer((source+(fraction>>>16))>>>0,false),dst=pointer(dest,true),old=pointer(dest,false),step=pointer(object+0x50,false),pos=pointer(object+0x4c,true);
      if(!src||!dst||old!==dst||!step||!pos)break;

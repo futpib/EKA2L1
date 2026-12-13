@@ -184,7 +184,7 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
 // The native selected-entry bridge supplies actual CPU geometry and authenticated
 // MMU spans. No guest virtual address is interpreted as a host pointer here.
 export function createOriginalSymbolFactory(entries) {
-    return function configure({geometry, heap, resolve, diagnostics = false}) {
+    return function configure({geometry, heap, resolve, diagnostics = false, continuous, window}) {
         if (!Array.isArray(geometry) || geometry.length !== 8 || typeof heap !== 'function'
             || typeof resolve !== 'function') throw new TypeError('Original semantic memory authority');
         const [size, reg, cpsr, n, z, c, v, t] = geometry;
@@ -230,7 +230,7 @@ export function createOriginalSymbolFactory(entries) {
                 const cursor = candidate.object.view.getUint32(0x64, true);
                 if (cursor < candidate.input.base || cursor + 8 > candidate.input.base + candidate.input.bytes.length) {
                     if (stats) stats.inputSpans++;
-                    const bytes = Math.min(64, 4096 - (cursor & 4095));
+                    const bytes = Math.min(continuous ? 2048 : 64, 4096 - (cursor & 4095));
                     const inputHost = span(cursor, bytes, false);
                     if (!inputHost || overlap(inputHost, bytes, candidate.objectHost, 0x6470)
                         || overlap(inputHost, bytes, candidate.outputHost, candidate.total)
@@ -239,7 +239,16 @@ export function createOriginalSymbolFactory(entries) {
                 }
                 cached = candidate;
                 registers.set(words.subarray(ri, ri + 16)); registers[16] = words[(cpu + cpsr) >>> 2];
-                const count = candidate.step(budget);
+                // A stable input span can serve more symbols until the next
+                // timer. step() admits each symbol before changing memory.
+                if (continuous) budget = Math.max(budget, window(cpu));
+                let count = 0;
+                while (count < budget) {
+                    const amount = candidate.step(budget - count);
+                    if (!amount) break;
+                    count += amount;
+                    if (!continuous) break;
+                }
                 if (!count) return 0;
                 words.set(registers.subarray(0, 16), ri);
                 const flags = registers[16]; words[(cpu + cpsr) >>> 2] = flags;
