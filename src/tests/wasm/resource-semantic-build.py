@@ -43,6 +43,8 @@ def main():
         libraries = [f'src/emu/{name}/lib{name}.a' for name in ['cpu', 'common']]
         libraries += [f'src/external/{name}/lib{name}.a' for name in ['spdlog', 'fmt']]
         libraries += ['src/external/libxxHash.a']
+        if args.direct:
+            libraries.append('src/external/mbedtls/library/libmbedcrypto.a')
         origins = {}
         for relative in libraries:
             source, target = configured / relative, out / 'configured-build' / relative
@@ -65,6 +67,8 @@ def main():
         includes = [CPU / 'include', ROOT / 'src/emu/common/include',
                     ROOT / 'src/external/spdlog/include', ROOT / 'src/external/fmt/include',
                     out / 'configured-build/src/emu/common/include']
+        if args.direct:
+            includes.append(ROOT / 'src/external/mbedtls/include')
         for file in [Path(__file__), HERE / 'resource-semantic-fixture.cpp', HERE / 'resource-semantic-proof.mjs', *source_files]:
             pin(file)
         for directory in includes:

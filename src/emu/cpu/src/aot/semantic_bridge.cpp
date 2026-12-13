@@ -46,6 +46,10 @@ EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_repeat(ARMul_State *cpu, unsigned 
         unsigned iterations, unsigned scheduler, unsigned tick) {
     return eka2l1::arm::semantic_js::repeat(cpu, pc, period, iterations, scheduler, tick);
 }
+EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind_mapped(unsigned asid, unsigned pc, unsigned bytes,
+        const std::uint8_t *sha256, unsigned function, int diagnostics) {
+    return eka2l1::arm::semantic_js::bind_mapped(asid, pc, bytes, sha256, function, execute_semantic, diagnostics != 0);
+}
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
         unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics,
         const unsigned *exits, unsigned exit_count, int thumb, const std::uint8_t *starts, unsigned extent) {
@@ -100,8 +104,26 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                 if (!row || (row.thumb !== undefined && typeof row.thumb !== 'boolean')
                     || (row.thumb === true && !thumbEntries)
                     || !integer(row.asid) || !integer(row.pc) || row.pc & (row.thumb === true ? 1 : 3) || typeof row.execute !== 'function'
-                    || (row.originalFallback !== undefined && typeof row.originalFallback !== 'boolean')
-                    || !Array.isArray(row.sources) || !row.sources.length || row.sources.length > 64) throw Error('Invalid semantic entry');
+                    || (row.originalFallback !== undefined && typeof row.originalFallback !== 'boolean')) throw Error('Invalid semantic entry');
+                if (diagnostics) functions.push((...args) => {
+                    const result = row.execute(...args);
+                    if (result) { Module['__semanticCalls']++; Module['__semanticInstructions'] += result; }
+                    return result;
+                });
+                else functions.push(row.execute);
+                if (row.mappedCode !== undefined) {
+                    const code = row.mappedCode;
+                    if (!direct || !boundaries || row.thumb || row.words !== undefined || row.sources !== undefined
+                        || row.exits !== undefined || row.starts !== undefined || !code || !integer(code.bytes)
+                        || typeof code.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(code.sha256))
+                        throw Error('Invalid mapped ARM loop');
+                    const digest = Uint8Array.from(code.sha256.match(/../g), pair => parseInt(pair, 16));
+                    if (!Module['_eka2l1_semantic_bind_mapped'](row.asid, row.pc, code.bytes,
+                        put(Array.from(new Uint32Array(digest.buffer))), index, diagnostics))
+                        throw Error('Mapped ARM registration refused');
+                    continue;
+                }
+                if (!Array.isArray(row.sources) || !row.sources.length || row.sources.length > 64) throw Error('Invalid semantic entry');
                 const words = put(row.words), spans = [];
                 for (const source of row.sources) {
                     if (!source || !integer(source.pc) || source.pc & 3 || !Array.isArray(source.words) || source.words.length > 4096)
@@ -130,12 +152,6 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                     sources, row.sources.length, diagnostics, row.originalFallback === true ? 1 : 0,
                     exitPointer, exits.length, row.thumb === true ? 1 : 0))
                     throw Error('Original semantic registration refused');
-                if (diagnostics) functions.push((...args) => {
-                    const result = row.execute(...args);
-                    if (result) { Module['__semanticCalls']++; Module['__semanticInstructions'] += result; }
-                    return result;
-                });
-                else functions.push(row.execute);
             }
             Module['__semanticCalls'] = diagnostics ? 0 : null;
             Module['__semanticInstructions'] = diagnostics ? 0 : null;

@@ -36,6 +36,10 @@ namespace eka2l1::arm::semantic_js {
     bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
               std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
               const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent);
+    // A single-page ARM loop may be installed by a phone service after
+    // startup. Pin its complete body by SHA-256 and recheck it on every call.
+    bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::size_t bytes, const std::uint8_t *sha256,
+                     std::uint32_t function, executor invoke, bool diagnostics);
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix);
     std::uint32_t cache_epoch();
     std::uint32_t available(ARMul_State *cpu);

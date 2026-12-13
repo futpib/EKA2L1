@@ -179,6 +179,7 @@ endif()
 
 if(EKA2L1_DIRECT_SEMANTICS)
     target_compile_definitions(cpu PUBLIC EKA2L1_DIRECT_SEMANTICS=1)
+    target_link_libraries(cpu PRIVATE mbedcrypto)
     target_sources(cpu PRIVATE include/cpu/aot/semantic_window.h src/aot/semantic_pixels.h)
     set_source_files_properties(src/aot/semantic_bridge.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
 endif()

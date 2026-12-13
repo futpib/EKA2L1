@@ -1,6 +1,7 @@
 #include <cpu/aot/semantic_js.h>
 #if defined(EKA2L1_DIRECT_SEMANTICS)
 #include <cpu/aot/semantic_window.h>
+#include <mbedtls/sha256.h>
 #endif
 #include <cpu/arm_interface.h>
 #include <cpu/dyncom/armstate.h>
@@ -27,6 +28,10 @@ namespace eka2l1::arm::semantic_js {
         bool thumb;
         std::array<std::uint32_t, exit_limit> exits;
         std::size_t exit_count;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        std::size_t mapped_bytes = 0;
+        std::array<std::uint8_t, 32> sha256{};
+#endif
 
         bool has_exit(std::uint32_t address) const {
             const auto end = exits.begin() + exit_count;
@@ -41,6 +46,9 @@ namespace eka2l1::arm::semantic_js {
         std::uint64_t mapping = 0;
         bool valid = false;
         std::vector<physical_span> code;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        std::vector<std::uint8_t> snapshot;
+#endif
     };
     static std::vector<record> records;
     static std::array<proof, entry_limit> proofs;
@@ -114,6 +122,9 @@ namespace eka2l1::arm::semantic_js {
                 add(reinterpret_cast<std::uintptr_t>(source.words.data()), source.words.capacity() * 4);
         }
         for (const auto &item : proofs) {
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+            add(reinterpret_cast<std::uintptr_t>(item.snapshot.data()), item.snapshot.capacity());
+#endif
             add(reinterpret_cast<std::uintptr_t>(item.code.data()), item.code.capacity() * sizeof(physical_span));
             for (const auto &source : item.code) add(source.begin, source.bytes);
         }
@@ -157,14 +168,17 @@ namespace eka2l1::arm::semantic_js {
         authentication_count = resolution_count = resolved_page_count = 0;
         for (auto &item : proofs) item = {};
     }
+    static bool can_install(std::uint32_t asid, std::uint32_t pc, std::uint32_t function, executor invoke, bool thumb) {
+        if (active || std::any_of(proofs.begin(), proofs.end(), [](const auto &item) { return item.cpu != nullptr; })
+            || !invoke || records.size() >= entry_limit || (pc & (thumb ? 1u : 3u)) || function >= function_bit) return false;
+        for (const auto &item : records) if (item.function == function || (item.asid == asid && item.pc == pc)) return false;
+        return true;
+    }
     static bool install_record(std::size_t word_limit, std::uint32_t asid, std::uint32_t pc, std::uint32_t function,
             const source_span *sources, std::size_t count, executor invoke, bool diagnostics, bool original_fallback,
             const std::uint32_t *exits, std::size_t exit_count, bool thumb) {
-        if (active || std::any_of(proofs.begin(), proofs.end(), [](const auto &item) { return item.cpu != nullptr; })
-            || !invoke || !sources || !count || count > 64 || records.size() >= entry_limit
-            || (pc & (thumb ? 1u : 3u)) || function >= function_bit
+        if (!can_install(asid, pc, function, invoke, thumb) || !sources || !count || count > 64
             || exit_count > exit_limit || (exit_count && !exits)) return false;
-        for (const auto &item : records) if (item.function == function || (item.asid == asid && item.pc == pc)) return false;
         record item{asid, pc, function, {}, invoke, diagnostics, original_fallback, thumb, {}, 0};
         std::size_t words = 0;
         for (std::size_t i = 0; i < count; ++i) {
@@ -211,6 +225,24 @@ namespace eka2l1::arm::semantic_js {
     static std::size_t slot(std::uint32_t pc) {
         return ((pc >> 1) ^ (pc >> 9)) % entries.size();
     }
+    static void index_entry(std::uint32_t pc, std::uint32_t function) {
+        auto i = slot(pc);
+        while (entries[i]) i = (i + 1) % entries.size();
+        entries[i] = static_cast<std::uint8_t>(function + 1);
+    }
+    bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::size_t bytes, const std::uint8_t *sha256,
+            std::uint32_t function, executor invoke, bool diagnostics) {
+        if (!sha256 || !bytes || (bytes & 3u) || bytes > 4096 - (pc & 4095u)
+            || function != records.size() || program.contains(asid, pc)
+            || !can_install(asid, pc, function, invoke, false)) return false;
+        record item{asid, pc, function, {}, invoke, diagnostics, true, false, {}, 0};
+        item.mapped_bytes = bytes;
+        std::copy_n(sha256, item.sha256.size(), item.sha256.begin());
+        protected_spans_dirty = true;
+        records.push_back(std::move(item));
+        index_entry(pc, function);
+        return true;
+    }
     bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
             std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
             const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent) {
@@ -235,9 +267,7 @@ namespace eka2l1::arm::semantic_js {
         } else {
             if (program.contains(asid, pc) || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
                     exits, exit_count, thumb)) return false;
-            auto i = slot(pc);
-            while (entries[i]) i = (i + 1) % entries.size();
-            entries[i] = static_cast<std::uint8_t>(function + 1);
+            index_entry(pc, function);
         }
         return true;
     }
@@ -286,6 +316,18 @@ namespace eka2l1::arm::semantic_js {
         const auto before_asid = cpu->instruction_cache_asid;
         auto *core = cpu->parent();
         if (!core->resolve_code || !core->resolve_data) return false;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        if (item.mapped_bytes) {
+            core::code_mapping view;
+            if (!core->resolve_code(item.pc, view) || view.address_space != item.asid
+                || !view.bytes || view.size < item.mapped_bytes) return false;
+            accepted.snapshot.assign(view.bytes, view.bytes + item.mapped_bytes);
+            std::array<std::uint8_t, 32> digest;
+            if (mbedtls_sha256(accepted.snapshot.data(), accepted.snapshot.size(), digest.data(), 0)
+                || digest != item.sha256) return false;
+            accepted.code.push_back({reinterpret_cast<std::uintptr_t>(view.bytes), item.mapped_bytes});
+        }
+#endif
         for (const auto &source : item.sources) {
             auto pc = source.pc;
             std::size_t offset = 0, bytes = source.words.size() * 4;
@@ -341,6 +383,12 @@ namespace eka2l1::arm::semantic_js {
 #endif
         if ((!accepted->valid || accepted->mapping != mapping(cpu) || accepted->generation != cpu->trans_gen)
             && !authenticate(cpu, *found, *accepted)) return 0;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        // A service can rewrite this page in place without changing its
+        // mapping. The snapshot is valid only while every byte still matches.
+        if (found->mapped_bytes && std::memcmp(reinterpret_cast<const void *>(accepted->code.front().begin),
+                accepted->snapshot.data(), found->mapped_bytes)) return 0;
+#endif
         struct scope {
             scope(ARMul_State *cpu, proof *item) { active = cpu; active_proof = item; }
             ~scope() { active = nullptr; active_proof = nullptr; }

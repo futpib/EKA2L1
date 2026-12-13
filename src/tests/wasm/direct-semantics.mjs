@@ -1,6 +1,7 @@
 // Run after resource-semantic-build.py --wasm --direct. This uses the real
 // interpreter, with a sparse address space and a deterministic timer bound.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -122,6 +123,53 @@ try {
     assert.match(m.__semanticError,/Invalid semantic factory/);
     seed();
     assert.equal(m._guard_run(2,0),0);
+
+    // A service supplies its own code after installation. Only this exact
+    // single-page body in the selected address space may enter the helper.
+    const bytes = m.HEAPU8.subarray(code*4,code*4+540);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const mapped = {pc:base,asid:1,mappedCode:{sha256,bytes:bytes.length}};
+    const badMapped = [
+        [mapped,mapped], [row,mapped], [mapped,row],
+        ...[{thumb:true},{words:[words[0]]},{starts:row.starts},{sources:row.sources},{exits:[]},
+            {pc:base+2},{pc:base+4092},{mappedCode:null}].map(change=>[{...mapped,...change}]),
+        ...[0,-1,6,4097,0x100000000,1.5].map(bytes=>[{...mapped,mappedCode:{sha256,bytes}}]),
+        ...['',sha256.slice(1),sha256+'f','z'.repeat(64),null].map(hash=>[{...mapped,mappedCode:{bytes:540,sha256:hash}}])
+    ];
+    for(const invalid of badMapped){
+        assert.equal(bind(invalid),-1);
+        seed();
+        assert.equal(m._guard_run(2,0),0);
+    }
+    action = (owner,budget) => budget;
+    assert.equal(bind([{...mapped,mappedCode:{bytes:540,sha256:'0'.repeat(64)}}]),1);
+    seed();
+    assert.equal(m._ref_run(2),2);
+    assert.equal(snapshot().Reg[0],1);
+    assert.equal(hits,0);
+    bytes[0] ^= 1;
+    assert.equal(bind([mapped]),1,m.__semanticError);
+    seed();
+    assert.equal(m._guard_run(2,0),0);
+    bytes[0] ^= 1;
+    assert.equal(m._guard_run(2,0),2);
+    const auth = m._eka2l1_semantic_authentications();
+    for(let i=0;i<bytes.length;i++){
+        bytes[i] ^= 1;
+        assert.equal(m._guard_run(2,0),0);
+        bytes[i] ^= 1;
+        assert.equal(m._guard_run(2,0),2);
+    }
+    assert.equal(hits,bytes.length+1);
+    assert.equal(m._eka2l1_semantic_authentications(),auth);
+    m._ref_generation();
+    bytes[539] ^= 1;
+    assert.equal(m._guard_run(2,0),0);
+    bytes[539] ^= 1;
+    assert.equal(m._guard_run(2,0),2);
+    m._ref_asid(2);
+    assert.equal(m._guard_run(2,0),0);
+    seed();
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
     const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
     assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);
@@ -233,7 +281,8 @@ try {
         return budget;
     };
     assert.equal(m._ref_window(1016*3,3,4,1016),1016*3);
-    console.log(JSON.stringify({pass:true,windows:cases.length,rejected:rejected.length,blends}));
+    console.log(JSON.stringify({pass:true,windows:cases.length,rejected:rejected.length,
+        mappedRejected:badMapped.length,mappedMutations:bytes.length,blends}));
 } finally {
     m._ref_unbind();
     m._ref_destroy();
