@@ -1,7 +1,7 @@
 // Complete backedges of the authenticated original signed sample mixer.
 // Unsupported memory, short budgets and the exiting iteration use the CPU.
 export function createAudioMixFactory(entries){
- return ({geometry,shifterCarry,heap,resolve,diagnostics=false,continuous,window})=>{
+ return ({geometry,shifterCarry,heap,resolve,diagnostics=false,continuous,window,mixS8})=>{
   const [size,reg,cpsr,n,z,c,v,t]=geometry;
   if(!Array.isArray(geometry)||geometry.length!==8||[...geometry,shifterCarry].some(x=>!Number.isSafeInteger(x)||x<0)
    ||(reg&3)||reg+64>size||[cpsr,n,z,c,v,t,shifterCarry].some(x=>(x&3)||x+4>size))throw Error('CPU geometry');
@@ -53,6 +53,13 @@ export function createAudioMixFactory(entries){
         // cost. The maximum input phase was bounded before admission.
         if(23*max<=budget&&volume<=0xffff){
          count=23*max;
+         // The final sample supplies the register value. Each positive
+         // clamp in the preceding groups skips two instructions.
+         if(mixS8&&max>=32){
+          const prefix=(max-1)&~7;
+          const clips=mixS8(input,len,output,fraction&65535,step,volume,prefix);
+          if(clips>=0){samples=prefix;count-=2*clips;fraction+=step*samples;}
+         }
          for(;samples<max;samples++){
           value=volume*signed[start+(fraction>>>16)]+halves[p+samples];
           if(value>32767){value=32767;count-=2;}

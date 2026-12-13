@@ -62,6 +62,7 @@ def main():
         if args.direct:
             sources = ['aot/semantic_js.cpp', 'aot/semantic_bridge.cpp',
                        'dyncom/arm_dyncom.cpp', 'dyncom/arm_dyncom_interpreter.cpp']
+            pin(CPU / 'src/aot/semantic_audio.h')
             pin(CPU / 'src/aot/semantic_pixels.h')
         source_files = [CPU / 'src' / name for name in sources]
         includes = [CPU / 'include', ROOT / 'src/emu/common/include',

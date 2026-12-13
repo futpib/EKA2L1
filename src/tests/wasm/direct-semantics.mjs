@@ -10,6 +10,48 @@ const m = await (await import(fixture)).default({print(){}, printErr(){}});
 const base = 0x70000000, quantum = 4840, abi = 'original-thumb-entry-boundary-symbol-v1';
 const w = new Uint32Array(m.HEAPU8.buffer);
 
+function voiceKernel(env){
+    // Keep the source and destination unaligned to vector boundaries.
+    // Verify the clamp direction used for charging the voice backedge.
+    const address=m._ref_map(0x300000,0x4000,3);
+    const src=new Int8Array(w.buffer,address,5000);
+    const dest=new Int16Array(w.buffer,address+8192,2056);
+    let seed=45,frames=0,clipped=0;
+    const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(let i=0;i<1000;i++){
+        const count=8*(1+(next()>>>13)%256);
+        const gain=[0,1,2,7,19,127,254,255,256,(next()>>>13)%257][i%10];
+        const phase=i%3===0?65535:i%5===4?0:next()&65535;
+        const step=[0,1,16383,16384,65535,65536,65537,131071,131072,(next()>>>13)%131073][Math.floor(i/10)%10];
+        const length=1+((phase+(count-1)*step)>>>16);
+        if(length<16)continue;
+        const at=i%7,from=i%23;
+        for(let j=0;j<length;j++)src[from+j]=next()>>>24;
+        for(let j=0;j<count;j++)dest[at+j]=next()>>>16;
+        const expected=dest.slice();
+        let clips=0;
+        for(let j=0;j<count;j++){
+            const sum=expected[at+j]+gain*src[from+((phase+j*step)>>>16)];
+            if(sum>32767)clips++;
+            expected[at+j]=Math.max(-32768,Math.min(sum,32767));
+        }
+        assert.equal(env.mixS8(address+from,length,address+8192+2*at,phase,step,gain,count),clips);
+        assert.deepEqual(dest,expected);
+        frames+=count;
+        clipped+=clips;
+    }
+    assert(frames>700000&&clipped>0);
+    const saved=dest.slice();
+    for(const [length,phase,step,gain,count] of [
+        [15,0,65536,12,8],[16,0,65536,12,24],[64,0,131073,0,8],
+        [64,0,1,257,8],[64,0,1,2,9],[64,65536,1,2,8],[64,0,1,2,2056],
+    ]){
+        assert.equal(env.mixS8(address,length,address+8192,phase,step,gain,count),-1);
+        assert.deepEqual(dest,saved);
+    }
+    return frames;
+}
+
 function pixelKernels(env){
     // Exercise the native vector bodies, scalar tails and untouched padding.
     const p = m._ref_map(0x200000,0x70000,3);
@@ -192,7 +234,7 @@ try {
         assert.equal(m._guard_run(2,0),0);
     }
     assert.equal(bind([row,thumb]),2,m.__semanticError);
-    const blends=pixelKernels(env);
+    const blends=pixelKernels(env),samples=voiceKernel(env);
     assert.equal(env.resolve(cpu,0x1000,4,1),0);
     assert.equal(env.window(cpu),0);
     assert.equal(env.repeat(cpu,base,quantum,1,1,2),0);
@@ -290,7 +332,7 @@ try {
     };
     assert.equal(m._ref_window(1016*3,3,4,1016),1016*3);
     console.log(JSON.stringify({pass:true,windows:cases.length,rejected:rejected.length,
-        mappedRejected:badMapped.length,mappedMutations:bytes.length,blends}));
+        mappedRejected:badMapped.length,mappedMutations:bytes.length,blends,samples}));
 } finally {
     m._ref_unbind();
     m._ref_destroy();

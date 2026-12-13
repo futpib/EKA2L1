@@ -11,6 +11,7 @@
 
 #if defined(EKA2L1_DIRECT_SEMANTICS)
 #include <cpu/aot/semantic_window.h>
+#include "semantic_audio.h"
 #include "semantic_pixels.h"
 #endif
 
@@ -86,6 +87,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
         if (direct) Object.assign(environment, {
             continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
             expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
+            mixS8: Module['_mix_s8'],
             strip: Module['_get_blend_strip'](), blend: Module['_mix555'], weighted: true
         });
         const product = factory(environment);
