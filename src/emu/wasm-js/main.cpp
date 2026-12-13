@@ -689,6 +689,28 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_js_audio(std::int16_t *out, unsigned frames) {
     if (!state || state->busy || !out || !frames || frames > 4096) return -1;
     return int(drivers::read_clocked_audio(out, frames));
 }
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+// JS reads one synchronous snapshot before making another call. Doubles have
+// the same safe integer range as JSON numbers, including the 64-bit clocks.
+EMSCRIPTEN_KEEPALIVE const double *eka2l1_js_playback_status_v1() {
+    if (!state || state->busy || state->capture || state->census || state->code_witness != "null")
+        return nullptr;
+    static double fields[11];
+    const auto audio = drivers::clocked_audio_snapshot();
+    fields[0] = state->running;
+    fields[1] = common::benchmark::virtual_us.load();
+    fields[2] = common::benchmark::instructions.load();
+    fields[3] = state->presentations;
+    fields[4] = state->present_virtual_us;
+    fields[5] = state->present_instructions;
+    fields[6] = state->width;
+    fields[7] = state->height;
+    fields[8] = audio.queued;
+    fields[9] = audio.dropped;
+    fields[10] = audio.read;
+    return fields;
+}
+#endif
 EMSCRIPTEN_KEEPALIVE const char *eka2l1_js_status() {
     if (!state || state->busy) return "{}";
     std::ostringstream out;
