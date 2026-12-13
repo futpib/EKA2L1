@@ -32,10 +32,12 @@ namespace eka2l1::arm::semantic_js {
     bool original_fallback(std::uint32_t function);
 #if defined(EKA2L1_DIRECT_SEMANTICS)
     // The standalone path authenticates the entry as part of its source
-    // spans. An optional dense ARM index selects additional static entries.
+    // spans. The ARM index counts words and the optional Thumb index counts
+    // halfwords in the same authenticated instruction stream.
     bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
               std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
-              const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent);
+              const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent,
+              const std::uint8_t *thumb_starts = nullptr);
     // A service may map the loop, its callees and literals at runtime.
     // Pin their concatenated bytes by SHA-256 and recheck every span on use.
     struct mapped_span {
@@ -46,6 +48,9 @@ namespace eka2l1::arm::semantic_js {
                      const mapped_span *extra, std::size_t extra_count,
                      const std::uint32_t *exits, std::size_t exit_count, bool thumb);
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix);
+    // An isolated copy of a readable executable page for literal loads.
+    // The next request reuses this buffer. Writable admission stays separate.
+    const std::uint8_t *copy_text(ARMul_State *cpu, std::uint32_t page);
     std::uint32_t cache_epoch();
     std::uint32_t available(ARMul_State *cpu);
     struct poll_clock;

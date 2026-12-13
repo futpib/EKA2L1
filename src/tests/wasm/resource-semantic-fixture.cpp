@@ -40,7 +40,7 @@ struct Reference {
  ACCESS(8,std::uint8_t) ACCESS(16,std::uint16_t) ACCESS(32,std::uint32_t) ACCESS(64,std::uint64_t)
 #undef ACCESS
  }
- template<bool Trace> void resolver(){cpu.resolve_code=[this](unsigned a,core::code_mapping &view){if constexpr(Trace)++resolves;auto*m=find(a,4,4);if(!m)return false;view.address_space=address_space;view.bytes=m->bytes.data()+a-m->base;view.size=m->bytes.size()-(a-m->base);return true;};}
+ template<bool Trace> void resolver(){cpu.resolve_code=[this](unsigned a,core::code_mapping &view){if constexpr(Trace)++resolves;auto*m=find(a,4,4);if(!m)return false;view.readable=(m->permissions&1)&&!((deny_permissions&1)&&a<deny_end&&deny_begin<std::uint64_t(a)+4096);view.address_space=address_space;view.bytes=m->bytes.data()+a-m->base;view.size=m->bytes.size()-(a-m->base);return true;};}
  void data_resolver(){cpu.resolve_data=[this](unsigned a,bool write,core::data_mapping &view){
   view={};auto*m=find(a,1,write?3:1);if(!m||(m->permissions&4))return false;
   const auto end=std::min<std::uint64_t>(std::uint64_t(m->base)+m->bytes.size(),(std::uint64_t(a)|4095u)+1);

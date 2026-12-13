@@ -217,6 +217,81 @@ try {
     seed();
     assert.equal(m._guard_run(2,1),0);
 
+    // A mixed-mode program dispatches on halfwords only in Thumb mode.
+    // Two disjoint ranges in the same process keep separate proofs.
+    const mixed = {...row,thumbStarts:Uint8Array.of(0,0,0,0,0,0,2,1),sources:row.sources.slice(0,1)};
+    const second = {asid:1,pc:base+4096,words:[w[code+1024]],sources:[row.sources[1]],
+        starts:Uint8Array.of(1),thumbStarts:Uint8Array.of(0,1)};
+    for(const invalid of [
+        [{...mixed,thumbStarts:[1]}], [{...mixed,thumbStarts:new Uint8Array(7)}],
+        [{...mixed,thumbStarts:Uint8Array.of(0,0,0,0,0,0,0,2)}],
+        [{...mixed,starts:undefined}], [{...mixed,thumb:true}],
+        [{...other,thumbStarts:new Uint8Array(2)}],
+        [mixed,thumb], [thumb,mixed], [mixed,{...sameSpace,thumbStarts:new Uint8Array(2)}],
+        [mixed,{...second,thumbStarts:undefined}], [mixed,second,graphics]
+    ]){
+        assert.equal(bind(invalid),-1);
+        assert.match(m.__semanticError,/Invalid static Thumb index|registration refused/);
+        assert.equal(m._guard_run(2,0),0);
+    }
+    assert.equal(bind([mixed,second]),2,m.__semanticError);
+    assert.equal(env.copyText(cpu,base),0);
+    assert(m._ref_map(base+8192,4096,5));
+    m._ref_deny(base+8200,base+8204,1);
+    action = (owner,budget)=>{
+        for(const address of [base+1,base+8192,0x1000,0xfffff000])
+            assert.equal(env.copyText(owner,address),0);
+        assert.equal(env.copyText(owner+4,base),0);
+        assert.equal(env.resolve(owner,base,4,0),0);
+        assert.equal(env.resolve(owner,base,4,1),0);
+        const page=env.copyText(owner,base);
+        assert(page);
+        assert.deepEqual(m.HEAPU8.subarray(page,page+4096),m.HEAPU8.subarray(code*4,code*4+4096));
+        m.HEAPU8[page]^=1;
+        assert.equal(w[code],words[0]);
+        assert.equal(m.HEAPU8[env.copyText(owner,base)],words[0]&255);
+        return budget;
+    };
+    seed(base+14);
+    assert.equal(m._ref_run(4),4);
+    assert.equal(hits,1);
+    assert.equal(snapshot().TFlag,1);
+    m._ref_deny(0,0,0);
+    action = (owner,budget)=>budget;
+    assert.equal(m._guard_run(2,1),0);
+    seed(base+4098);
+    assert.equal(m._guard_run(2,0),0);
+    assert.equal(m._guard_run(2,1),2);
+    w[code+1024]^=1;
+    m._ref_generation();
+    assert.equal(m._guard_run(2,1),0);
+    seed(base+14);
+    assert.equal(m._guard_run(2,0),2);
+    w[code+1024]^=1;
+    seed(base+12);
+    assert.equal(m._guard_run(2,0),0);
+    const mode=(cpu+env.geometry[7])>>>2;
+    w[mode]=1;
+    assert.equal(m._guard_run(2,0),2);
+    seed(base+2);
+    assert.equal(m._guard_run(2,0),0);
+    seed(base+14);
+    action=()=>0;
+    assert.equal(m._guard_run(2,0),0);
+    action=()=>{w[mode]=0;return 0;};
+    assert.equal(m._guard_run(2,0)>>>0,0xffffffff);
+    seed();
+    action=()=>{w[mode]=2;return 1;};
+    assert.equal(m._guard_run(2,0)>>>0,0xffffffff);
+    seed();
+    action=()=>{m._ref_register(15,base+14);w[mode]=1;return 1;};
+    assert.equal(m._guard_run(2,0),1);
+    action=()=>{m._ref_register(15,base+4096);w[mode]=0;return 1;};
+    assert.equal(m._guard_run(2,0),1);
+    assert.equal(m._guard_run(2,0),0);
+    action=(_,budget)=>budget;
+    assert.equal(m._guard_run(2,1),2);
+
     // A service supplies its own code after installation. Only this exact
     // single-page body in the selected address space may enter the helper.
     const bytes = m.HEAPU8.subarray(code*4,code*4+540);

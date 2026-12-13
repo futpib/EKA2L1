@@ -110,6 +110,7 @@ namespace eka2l1::mem {
             const auto page = cache.lookup(view.address_space, addr & ~manager_->offset_mask_, manager_->page_size_bits_,
                 [&] { return manager_->get_page_info(view.address_space, addr); });
             if (!page.host_addr || !(page.perm & prot_exec)) return false;
+            view.readable = !conf_->log_read && (page.perm & prot_read);
             const auto offset = addr & manager_->offset_mask_;
             view.bytes = static_cast<const std::uint8_t *>(page.host_addr) + offset;
             view.size = manager_->page_size() - offset;

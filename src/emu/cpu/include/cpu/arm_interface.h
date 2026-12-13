@@ -118,6 +118,8 @@ namespace eka2l1::arm {
             std::uint32_t address_space = 0;
             const std::uint8_t *bytes = nullptr;
             std::size_t size = 0;
+            // Instruction fetch alone does not authorize a data read.
+            bool readable = false;
         };
         std::function<bool(address, code_mapping &)> resolve_code;
         // Callback-free ordinary RAM only. The view ends at the current page;

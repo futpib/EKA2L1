@@ -51,6 +51,9 @@ EMSCRIPTEN_KEEPALIVE const eka2l1::arm::semantic_js::poll_clock *eka2l1_semantic
 EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_poll(ARMul_State *cpu, unsigned period, unsigned iterations) {
     return eka2l1::arm::semantic_js::reserve_poll(cpu, period, iterations);
 }
+EMSCRIPTEN_KEEPALIVE const std::uint8_t *eka2l1_semantic_copy_text(ARMul_State *cpu, unsigned page) {
+    return eka2l1::arm::semantic_js::copy_text(cpu, page);
+}
 EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_limit(ARMul_State *cpu) {
     return eka2l1::arm::semantic_js::available(cpu);
 }
@@ -69,10 +72,11 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind_mapped(unsigned asid, unsigned pc,
 }
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
         unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics,
-        const unsigned *exits, unsigned exit_count, int thumb, const std::uint8_t *starts, unsigned extent) {
+        const unsigned *exits, unsigned exit_count, int thumb, const std::uint8_t *starts, unsigned extent,
+        const std::uint8_t *thumb_starts) {
     if (thumb != 0 && thumb != 1) return 0;
     return eka2l1::arm::semantic_js::bind(asid, pc, words, count, function, sources, source_count,
-        execute_semantic, diagnostics != 0, exits, exit_count, thumb != 0, starts, extent);
+        execute_semantic, diagnostics != 0, exits, exit_count, thumb != 0, starts, extent, thumb_starts);
 }
 #else
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_register(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
@@ -98,6 +102,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
         const environment = {geometry, shifterCarry: shifter, diagnostics: diagnostics !== 0, memory: {buffer: HEAPU8.buffer},
             heap: () => HEAPU8, resolve: Module['_eka2l1_semantic_resolve']};
         if (direct) Object.assign(environment, {
+            copyText: Module['_eka2l1_semantic_copy_text'],
             continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
             clock: Module['_eka2l1_semantic_clock'], poll: Module['_eka2l1_semantic_poll'],
             expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
@@ -134,6 +139,10 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                 if (!Array.isArray(exits) || exits.length > max_exits || exits.some(x => !integer(x) || (x & 3))
                     || (exits.length && !boundaries)) throw Error('Invalid semantic exits');
                 const exitPointer = exits.length ? put(exits) : 0;
+                const mixed = row.thumbStarts !== undefined;
+                if (mixed && (!direct || !thumbEntries || row.mappedCode !== undefined || row.thumb
+                    || !(row.starts instanceof Uint8Array) || !(row.thumbStarts instanceof Uint8Array)
+                    || row.thumbStarts.length !== 2 * row.starts.length)) throw Error('Invalid static Thumb index');
                 if (row.mappedCode !== undefined) {
                     const code = row.mappedCode;
                     if (!direct || !boundaries || row.words !== undefined || row.sources !== undefined
@@ -164,17 +173,18 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                 if (direct) {
                     let pointer = 0, extent = 0;
                     if (row.starts !== undefined) {
-                        if (!(row.starts instanceof Uint8Array) || !row.starts.length || row.starts.length > 131072)
+                        if (!(row.starts instanceof Uint8Array) || !row.starts.length || row.starts.length > (mixed ? 262144 : 131072))
                             throw Error('Invalid static ARM index');
                         extent = row.starts.length;
-                        pointer = Module['_malloc'](extent);
+                        pointer = Module['_malloc'](mixed ? extent * 3 : extent);
                         if (!pointer) throw Error('Static ARM index allocation');
                         allocations.push(pointer);
                         HEAPU8.set(row.starts, pointer);
+                        if (mixed) HEAPU8.set(row.thumbStarts, pointer + extent);
                     }
                     if (!Module['_eka2l1_semantic_bind'](row.asid, row.pc, words, row.words.length, index,
                         sources, row.sources.length, diagnostics, exitPointer, exits.length,
-                        row.thumb === true ? 1 : 0, pointer, extent)) throw Error('Direct semantic registration refused');
+                        row.thumb === true ? 1 : 0, pointer, extent, mixed ? pointer + extent : 0)) throw Error('Direct semantic registration refused');
                 } else if (row.starts !== undefined || !Module['_eka2l1_semantic_register'](row.asid, row.pc, words, row.words.length, index,
                     sources, row.sources.length, diagnostics, row.originalFallback === true ? 1 : 0,
                     exitPointer, exits.length, row.thumb === true ? 1 : 0))

@@ -62,22 +62,26 @@ namespace eka2l1::arm::semantic_js {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
     struct program_index {
         std::uint32_t pc = 0, asid = 0, function = function_bit;
-        std::vector<std::uint8_t> starts;
+        std::vector<std::uint8_t> starts, thumb_starts;
 
-        bool contains(std::uint32_t space, std::uint32_t address) const {
-            const auto offset = (address - pc) / 4;
-            return space == asid && !(address & 3u) && offset < starts.size() && starts[offset];
+        bool contains(std::uint32_t space, std::uint32_t address, bool thumb) const {
+            if (space != asid || (address & (thumb ? 1u : 3u))) return false;
+            const auto offset = (address - pc) >> (thumb ? 1 : 2);
+            const auto &index = thumb ? thumb_starts : starts;
+            return offset < index.size() && index[offset];
         }
     };
-    // One index for the application and one for a phone service. Each
-    // lives in its own address space and authenticates its own source.
+    // The application and a service can share an address space when
+    // their mixed-mode code ranges are disjoint. Authenticate each
+    // source separately, including after a mode switch.
     static std::array<program_index, 2> programs;
-    static std::uint32_t indexed_function(std::uint32_t space, std::uint32_t pc) {
+    static std::uint32_t indexed_function(std::uint32_t space, std::uint32_t pc, bool thumb) {
         for (const auto &program : programs)
-            if (program.contains(space, pc)) return program.function;
+            if (program.contains(space, pc, thumb)) return program.function;
         return function_bit;
     }
     static std::array<std::uint8_t, 64> entries{};
+    static std::array<std::uint8_t, 4096> text_page{};
     static_assert(entry_limit < entries.size(), "Linear probing needs a free slot");
     static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
     std::uint32_t cache_epoch() { return epoch; }
@@ -137,9 +141,12 @@ namespace eka2l1::arm::semantic_js {
         };
 #if defined(EKA2L1_DIRECT_SEMANTICS)
         add(reinterpret_cast<std::uintptr_t>(programs.data()), sizeof(programs));
-        for (const auto &program : programs)
+        for (const auto &program : programs) {
             add(reinterpret_cast<std::uintptr_t>(program.starts.data()), program.starts.capacity());
+            add(reinterpret_cast<std::uintptr_t>(program.thumb_starts.data()), program.thumb_starts.capacity());
+        }
         add(reinterpret_cast<std::uintptr_t>(entries.data()), sizeof(entries));
+        add(reinterpret_cast<std::uintptr_t>(text_page.data()), text_page.size());
         add(reinterpret_cast<std::uintptr_t>(&clock_data), sizeof(clock_data));
 #endif
         add(reinterpret_cast<std::uintptr_t>(records.data()), records.capacity() * sizeof(record));
@@ -266,7 +273,7 @@ namespace eka2l1::arm::semantic_js {
             const std::uint32_t *exits, std::size_t exit_count, bool thumb) {
         if (!sha256 || extra_count > 31 || (extra_count && !extra)
             || exit_count > exit_limit || (exit_count && (!exits || thumb))
-            || function != records.size() || indexed_function(asid, pc) != function_bit
+            || function != records.size() || indexed_function(asid, pc, thumb) != function_bit
             || !can_install(asid, pc, function, invoke, thumb)) return false;
         record item{asid, pc, function, {}, invoke, diagnostics, true, thumb, {}, 0};
         const auto mask = thumb ? 1u : 3u;
@@ -296,16 +303,19 @@ namespace eka2l1::arm::semantic_js {
     }
     bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
             std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
-            const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent) {
+            const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent,
+            const std::uint8_t *thumb_starts) {
         if (function != records.size() || !words || !length || length > 4096 || !sources || !count || count > 64
             || !std::any_of(sources, sources + count, [&](const auto &span) { return covers(span, pc, words, length, thumb); }))
             return false;
-        if (starts || extent) {
-            if (!starts || !extent || extent > 131072 || thumb || exit_count) return false;
+        if (starts || extent || thumb_starts) {
+            if (!starts || !extent || extent > (thumb_starts ? 262144u : 131072u) || thumb || exit_count) return false;
             auto available = programs.end();
             for (auto it = programs.begin(); it != programs.end(); ++it) {
                 if (it->starts.empty()) { available = it; break; }
-                if (it->asid == asid) return false;
+                if (it->asid == asid && (!thumb_starts || it->thumb_starts.empty()
+                    || (it->pc < std::uint64_t(pc) + extent * 4
+                        && pc < std::uint64_t(it->pc) + it->starts.size() * 4))) return false;
             }
             if (available == programs.end()) return false;
             // The dense index covers only a contiguous prefix. Extra spans
@@ -317,17 +327,39 @@ namespace eka2l1::arm::semantic_js {
             }
             if (end != extent) return false;
             for (std::size_t i = 0; i < extent; ++i) if (starts[i] > extent - i) return false;
-            program_index index{pc, asid, function, {starts, starts + extent}};
-            for (const auto &item : records) if (index.contains(item.asid, item.pc)) return false;
-            if (!install_record(131072, asid, pc, function, sources, count, invoke, diagnostics, true, nullptr, 0, false)) return false;
+            program_index index{pc, asid, function, {starts, starts + extent}, {}};
+            if (thumb_starts) {
+                for (std::size_t i = 0; i < 2 * extent; ++i)
+                    if (thumb_starts[i] > 2 * extent - i) return false;
+                index.thumb_starts.assign(thumb_starts, thumb_starts + 2 * extent);
+            }
+            for (const auto &item : records) if (index.contains(item.asid, item.pc, item.thumb)) return false;
+            if (!install_record(thumb_starts ? 262144u : 131072u, asid, pc, function, sources, count, invoke, diagnostics, true, nullptr, 0, false)) return false;
             *available = std::move(index);
             records.back().program = &*available;
         } else {
-            if (indexed_function(asid, pc) != function_bit || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
+            if (indexed_function(asid, pc, thumb) != function_bit || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
                     exits, exit_count, thumb)) return false;
             index_entry(pc, function);
         }
         return true;
+    }
+
+    const std::uint8_t *copy_text(ARMul_State *cpu, std::uint32_t page) {
+        if (!cpu || active != cpu || !active_proof || (page & (text_page.size() - 1))
+            || !cpu->parent()->resolve_code || mapping(cpu) != active_proof->mapping
+            || cpu->trans_gen != active_proof->generation) return nullptr;
+        const auto &item = records[active_proof->record_index];
+        if (!item.program || item.program->thumb_starts.empty() || cpu->instruction_cache_asid != item.asid)
+            return nullptr;
+        core::code_mapping view;
+        if (!cpu->parent()->resolve_code(page, view) || view.address_space != item.asid
+            || !view.readable || !view.bytes || view.size < text_page.size()) return nullptr;
+        // Never return an alias to the executable mapping, including when
+        // reading from a different module in the same process.
+        std::memcpy(text_page.data(), view.bytes, text_page.size());
+        if (mapping(cpu) != active_proof->mapping || cpu->trans_gen != active_proof->generation) return nullptr;
+        return text_page.data();
     }
 
     static void publish(ARMul_State *cpu) {
@@ -337,7 +369,7 @@ namespace eka2l1::arm::semantic_js {
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix) {
         if (prefix >= cpu->NumInstrsToExecute || cpu->NumInstrsToExecute > quantum_window::quantum || records.empty()) return false;
         const auto pc = cpu->Reg[15], space = cpu->instruction_cache_asid;
-        auto function = cpu->TFlag ? function_bit : indexed_function(space, pc);
+        auto function = indexed_function(space, pc, cpu->TFlag);
         if (function == function_bit) {
             auto i = slot(pc);
             for (;;) {
@@ -432,8 +464,9 @@ namespace eka2l1::arm::semantic_js {
         const auto *found = &records[index];
         const auto pc = cpu->Reg[15];
         const bool indexed = found->program != nullptr;
-        if (found->function != function || found->asid != cpu->instruction_cache_asid || found->thumb != bool(cpu->TFlag)
-            || (indexed ? !found->program->contains(found->asid, pc) : found->pc != pc)) return 0;
+        if (found->function != function || found->asid != cpu->instruction_cache_asid
+            || (indexed ? !found->program->contains(found->asid, pc, cpu->TFlag)
+                        : found->pc != pc || found->thumb != bool(cpu->TFlag))) return 0;
         auto *accepted = &proofs[index];
         if (accepted->cpu != cpu) {
             *accepted = {};
@@ -479,14 +512,15 @@ namespace eka2l1::arm::semantic_js {
         constexpr unsigned active_limit = 0;
         const auto pc = found->pc;
 #endif
+        const auto entry_mode = cpu->TFlag;
         const auto count = found->invoke(cpu, function, budget);
         const bool at_entry = cpu->Reg[15] == pc;
         // Indexed code can branch indirectly. Only a retired instruction can
         // exchange modes, and the next dispatch checks the new target afresh.
         const bool invalid_target = indexed
-            ? ((!count && (!at_entry || cpu->TFlag)) || (cpu->Reg[15] & (cpu->TFlag ? 1u : 3u)))
+            ? ((!count && (!at_entry || cpu->TFlag != entry_mode)) || (cpu->Reg[15] & (cpu->TFlag ? 1u : 3u)))
             : ((!at_entry && (!count || !found->has_exit(cpu->Reg[15]))) || cpu->TFlag != unsigned(at_entry && found->thumb));
-        if ((count > budget && count > active_limit) || invalid_target
+        if ((count > budget && count > active_limit) || invalid_target || cpu->TFlag > 1
             || cpu->instruction_cache_asid != found->asid
             || cpu->trans_gen != accepted->generation || mapping(cpu) != accepted->mapping)
             throw std::runtime_error("Invalid semantic original boundary");
