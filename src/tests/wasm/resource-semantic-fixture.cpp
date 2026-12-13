@@ -87,6 +87,12 @@ EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigne
    return (!expected||(expected==s.scheduler&&now==s.tick))?s.cap-s.paid:0u;
   },
   [](void *opaque,unsigned slots){static_cast<Slice *>(opaque)->paid+=slots;}};
+ window.clock=[](void *opaque,unsigned library,semantic_js::poll_clock &out){
+  const auto &s=*static_cast<Slice *>(opaque);
+  if(library!=s.scheduler)return false;
+  out={s.tick,1,0,0x8000,484,127,0};
+  return true;
+ };
  const auto last=ref_run(initial?initial:semantic_js::quantum_window::quantum);
  if(window.repeated&&(window.start_pc!=ref_state()->Reg[15]||last!=window.period))return 0xffffffffu;
  return slice.paid+last+window.repeated;

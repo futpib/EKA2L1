@@ -878,6 +878,22 @@ namespace eka2l1 {
                     sys.kern_->crr_thread()->add_ticks(admitted);
                     sys.timing_->advance_instructions(admitted);
                 }};
+                window.clock = [](void *opaque, unsigned library, arm::semantic_js::poll_clock &out) {
+                    auto &sys = *static_cast<system_impl *>(opaque);
+                    auto *thread = sys.kern_->crr_thread();
+                    if (!thread || sys.conf_->log_svc || !sys.timing_->deterministic()
+                        || sys.kern_->get_epoc_version() != epocver::epoc93fp2) return false;
+                    const auto slot = thread->get_tls_slot(library, 0);
+                    if (!slot || !slot->pointer.ptr_address()) return false;
+                    const auto now = sys.kern_->universal_time();
+                    out.low = static_cast<unsigned>(now);
+                    out.high = static_cast<unsigned>(now >> 32);
+                    out.offset = static_cast<unsigned>(sys.kern_->utc_offset());
+                    out.tls = slot->pointer.ptr_address();
+                    out.frequency = sys.timing_->get_clock_frequency_mhz();
+                    out.remainder = static_cast<unsigned>(sys.timing_->instruction_remainder());
+                    return out.frequency && out.remainder < out.frequency;
+                };
 #endif
                 cpu->run(timing_->deterministic()
                     ? std::min<std::uint32_t>(to_run->get_remaining_screenticks(), 4840)

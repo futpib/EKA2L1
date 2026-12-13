@@ -182,6 +182,7 @@ namespace eka2l1 {
 
         bool set_clock_frequency_mhz(const std::uint32_t cpu_mhz);
         std::uint32_t get_clock_frequency_mhz();
+        std::uint64_t instruction_remainder() const { return cycle_remainder_; }
 
         void set_realtime_level(const realtime_level lvl);
         realtime_level get_realtime_level() const {

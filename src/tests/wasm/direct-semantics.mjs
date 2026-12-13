@@ -284,6 +284,32 @@ try {
         m.HEAPU8[code*4+offset] ^= 1;
     }
     assert.equal(m._guard_run(2,0),2);
+    // Complete polls return to the same PC, then run the final ordinary
+    // quantum. A shortened entry or a deadline too close refuses admission.
+    assert.equal(env.clock(cpu,3),0);
+    assert.equal(env.poll(cpu,1000,8),0);
+    let credit = 0;
+    action = (owner,budget) => {
+        assert.equal(env.poll(owner,1000,8),0);
+        assert.equal(env.clock(owner,9),0);
+        const address = env.clock(owner,3);
+        if (!address) return budget;
+        assert.equal(budget,quantum);
+        const start = address >>> 2;
+        assert.deepEqual(Array.from(w.subarray(start,start+7)),[7,1,0,0x8000,484,127,3100]);
+        assert.equal(env.poll(owner,0,8),0);
+        assert.equal(env.poll(owner,1000,0),0);
+        credit = env.poll(owner,1000,8);
+        assert.equal(credit,3000);
+        assert.equal(env.poll(owner,1000,8),0);
+        return credit;
+    };
+    for(const [cap,initial,paid] of [[quantum,0,0],[quantum+3100,0,3000],[quantum+3100,quantum-1,0]]){
+        credit=0;seed();
+        assert.equal(m._ref_window(cap,3,7,initial),(initial||quantum)+paid);
+        assert.equal(credit,paid);
+    }
+    action = (owner,budget) => budget;
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
     const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
     assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);

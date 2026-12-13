@@ -82,6 +82,23 @@ namespace eka2l1::arm::semantic_js {
     static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
     std::uint32_t cache_epoch() { return epoch; }
 
+    static poll_clock clock_data{};
+    static quantum_window *poll_window(ARMul_State *cpu) {
+        if (!cpu || active != cpu || !active_proof || active_limit
+            || active_budget != quantum_window::quantum || cpu->NumInstrsToExecute != quantum_window::quantum
+            || records[active_proof->record_index].mapped.empty()) return nullptr;
+        return quantum_window::active;
+    }
+    const poll_clock *probe_clock(ARMul_State *cpu, std::uint32_t library) {
+        auto *window = poll_window(cpu);
+        return window && window->probe(cpu->Reg[15], library, clock_data) ? &clock_data : nullptr;
+    }
+    std::uint32_t reserve_poll(ARMul_State *cpu, std::uint32_t period, std::uint32_t iterations) {
+        auto *window = poll_window(cpu);
+        if (!window) return 0;
+        active_limit = window->reserve(cpu->Reg[15], period, iterations);
+        return active_limit;
+    }
     std::uint32_t available(ARMul_State *cpu) {
         auto *window = quantum_window::active;
         if (!window || cpu != active || !active_proof || cpu->NumInstrsToExecute != quantum_window::quantum) return 0;
@@ -123,6 +140,7 @@ namespace eka2l1::arm::semantic_js {
         for (const auto &program : programs)
             add(reinterpret_cast<std::uintptr_t>(program.starts.data()), program.starts.capacity());
         add(reinterpret_cast<std::uintptr_t>(entries.data()), sizeof(entries));
+        add(reinterpret_cast<std::uintptr_t>(&clock_data), sizeof(clock_data));
 #endif
         add(reinterpret_cast<std::uintptr_t>(records.data()), records.capacity() * sizeof(record));
         add(reinterpret_cast<std::uintptr_t>(proofs.data()), sizeof(proofs));
@@ -323,6 +341,20 @@ namespace eka2l1::arm::semantic_js {
         const std::uint32_t remaining = cpu->NumInstrsToExecute - prefix;
         publish(cpu);
         const auto count = execute(cpu, remaining, function);
+        auto *window = quantum_window::active;
+        if (window) {
+            window->offer = 0;
+            if (window->pending) {
+                if (prefix || count != window->pending || cpu->Reg[15] != window->start_pc
+                    || cpu->NumInstrsToExecute != quantum_window::quantum)
+                    throw std::runtime_error("Invalid clock poll boundary");
+                window->pending = 0;
+                window->settled += count;
+                window->advance(window->owner, count);
+                publish(cpu);
+                return true;
+            }
+        }
         if (!count) return false;
         publish(cpu);
         prefix = count <= remaining ? prefix + count : quantum_window::active->retire(remaining, count);

@@ -47,6 +47,9 @@ namespace eka2l1::arm::semantic_js {
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix);
     std::uint32_t cache_epoch();
     std::uint32_t available(ARMul_State *cpu);
+    struct poll_clock;
+    const poll_clock *probe_clock(ARMul_State *cpu, std::uint32_t library);
+    std::uint32_t reserve_poll(ARMul_State *cpu, std::uint32_t period, std::uint32_t iterations);
     std::uint32_t repeat(ARMul_State *cpu, std::uint32_t pc, std::uint32_t period,
                          std::uint32_t iterations, std::uint32_t scheduler, std::uint32_t tick);
 #endif

@@ -43,6 +43,14 @@ static unsigned execute_semantic(ARMul_State *cpu, unsigned function, unsigned b
 }
 extern "C" {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+EMSCRIPTEN_KEEPALIVE const eka2l1::arm::semantic_js::poll_clock *eka2l1_semantic_clock(
+        ARMul_State *cpu, unsigned library) {
+    static_assert(sizeof(eka2l1::arm::semantic_js::poll_clock) == 28);
+    return eka2l1::arm::semantic_js::probe_clock(cpu, library);
+}
+EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_poll(ARMul_State *cpu, unsigned period, unsigned iterations) {
+    return eka2l1::arm::semantic_js::reserve_poll(cpu, period, iterations);
+}
 EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_limit(ARMul_State *cpu) {
     return eka2l1::arm::semantic_js::available(cpu);
 }
@@ -89,6 +97,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
             heap: () => HEAPU8, resolve: Module['_eka2l1_semantic_resolve']};
         if (direct) Object.assign(environment, {
             continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
+            clock: Module['_eka2l1_semantic_clock'], poll: Module['_eka2l1_semantic_poll'],
             expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
             mixS8: Module['_mix_s8'],
             strip: Module['_get_blend_strip'](), blend: Module['_mix555'], weighted: true
