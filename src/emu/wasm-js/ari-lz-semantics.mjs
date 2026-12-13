@@ -33,12 +33,94 @@ export function originalDivision(dividend, divisor, signedPositive, previousR3, 
     return slots;
 }
 
+// A later level can contain another copy of an earlier resource. Memoize
+// groups of complete arithmetic decisions per emulator. Each lookup still
+// checks the live interval, bit buffer, full model and every input byte.
+// The output and LZ history do not enter this cache.
+function createArithmeticIndex(maximum, stats) {
+    if (!Uint8Array.prototype.toBase64) return;
+    const streams = new Map();
+    let used = 0;
+    function charge(stream, bytes) {
+        stream.size += bytes;
+        used += bytes;
+        while (used > maximum && streams.size) {
+            const first = streams.values().next().value;
+            used -= first.size;
+            streams.delete(first.total);
+        }
+    }
+    return function bind(view, input) {
+        const part = (start, end) => new Uint8Array(view.buffer, view.byteOffset + start, end - start);
+        const model = part(0x84, 0xa5c), positions = part(0xa5c, 0x4a60);
+        // The rank-to-character table is one-based. Do not compare or
+        // write the unused word at 0x4f48, which can vary across allocations.
+        const ranks = part(0x4a60, 0x4f48), symbols = part(0x4f4c, 0x5434);
+        function select(total, count) {
+            if (total < 2048 || total > 0x100000) return;
+            let stream = streams.get(total);
+            if (!stream) {
+                if (count > 1024) return;
+                stream = {total, positions: positions.toBase64(), groups: new Map(), end: 0, size: 0};
+                streams.set(total, stream);
+                charge(stream, 512 + 2 * stream.positions.length);
+            } else {
+                if (stream.positions !== positions.toBase64()) return;
+                streams.delete(total);
+                streams.set(total, stream);
+            }
+            return stream;
+        }
+        function snapshot() {
+            return {model: model.slice(), ranks: ranks.slice(), symbols: symbols.slice()};
+        }
+        function save(stream, group, codes, length, end, written, after) {
+            if (length < 10 || !streams.has(stream.total)) return;
+            const n = end - group.cursor, start = group.cursor - input.base;
+            if (start < 0 || n < 0 || start + n > input.bytes.length) return;
+            group.codes = codes.slice(0, length);
+            group.data = input.bytes.subarray(start, start + n).toBase64();
+            group.length = n;
+            group.next = snapshot();
+            group.after = after;
+            group.written = written;
+            stream.groups.set(group.count, group);
+            stream.end = written;
+            // Adjacent groups share a model. Budget 5 KiB per snapshot,
+            // plus the encoded input, packed symbols and record overhead.
+            charge(stream, (group.first ? 10240 : 5120) + 1024 + group.data.length * 2 + group.codes.byteLength);
+            if (stats) stats.recorded += length;
+            return group.next;
+        }
+        function admit(group, cursor, previous) {
+            const start = cursor - input.base;
+            if (start < 0 || start + group.length > input.bytes.length
+                || input.bytes.subarray(start, start + group.length).toBase64() !== group.data) return false;
+            // Within this synchronous call only, the previous group can
+            // prove the initial model of its immediate successor.
+            if (previous !== group.before && (model.toBase64() !== group.before.model.toBase64()
+                || ranks.toBase64() !== group.before.ranks.toBase64()
+                || symbols.toBase64() !== group.before.symbols.toBase64())) return false;
+            model.set(group.next.model);
+            ranks.set(group.next.ranks);
+            symbols.set(group.next.symbols);
+            if (stats) stats.reused += group.codes.length;
+            return true;
+        }
+        return {select, snapshot, save, admit};
+    };
+}
+
 // Decode from the mode-0 loop head back to the same PC. A standalone
 // step handles one symbol. The bridge can authorize more in one timer window.
 // Initialization, rescaling, final flush and short budgets remain original.
 // Views describe already-proved contiguous normal RAM, not a virtual-memory
 // resolver. Preview reads have no externally observable memory callbacks.
-export function createOriginalSymbolStep({registers, object, input, output, stack, codeBase, continuous = false}) {
+export function createOriginalSymbolStep(options) {
+    return createSymbolStep(options, null);
+}
+
+function createSymbolStep({registers, object, input, output, stack, codeBase, continuous = false}, cache) {
     const r = registers, o = object.view, s = stack.view;
     const decline = Symbol();
     // The frequency walk and cumulative updates visit up to 314 words
@@ -60,7 +142,7 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
         return input.bytes[index];
     };
     // Each call starts from the live model. Reuse the arithmetic helpers
-    // across symbols without caching an interval across guest execution.
+    // within the admitted budget. Recheck all saved inputs on reentry.
     let low, high, value, mask, byte, cursor, cost, lastR1, lastIp, limit;
     // The initial interval is unsigned and the updates use integer
     // quotients. Check the interval bounds before every normalization.
@@ -87,13 +169,22 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
     const cumulative = i => pending ? (model[0x570 / 4 + i] + pending[i >>> 4]) >>> 0 : word(0x570 + i * 4);
     const search = (offset, maximum, scaled) => {
         let lo = 1, hi = maximum, iterations = 0;
-        while (lo < hi) {
-            const mid = (lo + hi) >>> 1;
-            const entry = offset === 0x570 ? cumulative(mid)
-                : model ? model[(offset >>> 2) + mid] : word(offset + mid * 4);
-            if (entry > scaled) lo = mid + 1;
-            else hi = mid;
-            iterations++;
+        // Keep the pending prefix lookup inside the rank search.
+        // Position searches only need the original cumulative counts.
+        if (pending && offset === 0x570) {
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (((model[0x570 / 4 + mid] + pending[mid >>> 4]) >>> 0) > scaled) lo = mid + 1;
+                else hi = mid;
+                iterations++;
+            }
+        } else {
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if ((model ? model[(offset >>> 2) + mid] : word(offset + mid * 4)) > scaled) lo = mid + 1;
+                else hi = mid;
+                iterations++;
+            }
         }
         cost += 6 + iterations * 9;
         return lo;
@@ -115,6 +206,18 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
         }
         return times;
     };
+    const index = cache && model && cache(o, input);
+    const codes = index && new Uint32Array(96);
+    function flush() {
+        // Prefix updates cannot leave gaps. Only complete groups are pending.
+        if (pending) {
+            for (let group = 0; pending[group]; group++) {
+                const increment = pending[group], start = 0x570 / 4 + group * 16;
+                for (let i = start; i < start + 16; i++) model[i] += increment;
+                pending[group] = 0;
+            }
+        }
+    }
     return function step(budget) {
         if (!history || !Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff
             || r[11] - 0x38 < stack.base || r[11] > stack.base + s.byteLength
@@ -136,8 +239,72 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
         let committedLow, committedHigh, committedValue, committedMask, committedByte, committedCursor;
         let charged = 0, ring = r[6], last = r[4], match;
         let pair = s.getUint8(fp - 0x2d - stack.base);
+        // Copy through the live history, including overlapping matches.
+        // Only the last symbol in a memoized group leaves a visible spill.
+        function expand(character, distance, spill) {
+            const length = distance ? character - 253 : 1, start = (ring - distance) >>> 0;
+            if (spill) {
+                match = distance !== 0;
+                saved[1] = character; saved[3] = match ? character : last;
+                saved[4] = r[5]; saved[5] = ring; saved[7] = r[8]; saved[8] = r[10];
+            }
+            if (distance) {
+                r[0] = start; r[5] = start & 4095; r[8] = length; r[9] = base + 0x5434; r[10] = length;
+            } else r[0] = character;
+            for (let i = 0; i < length; i++) {
+                last = distance ? history[(start + i) & 4095] : character;
+                if (count & 1) {
+                    output.bytes[count - 1] = pair;
+                    output.bytes[count] = last;
+                } else pair = last;
+                history[ring] = last; ring = (ring + 1) & 4095; count++;
+            }
+        }
+        const stream = index && budget >= 10000 && index.select(total, count);
+        const writing = stream && count >= stream.end;
+        let group, previous, used = 0, residue4, residue1;
+        function saveGroup() {
+            flush();
+            const after = {cost: charged - group.initial, low: committedLow, high: committedHigh, value: committedValue,
+                mask: committedMask, byte: committedByte, model: residue4, r1: residue1, ip: r[12]};
+            previous = index.save(stream, group, codes, used, committedCursor, count, after);
+            group = null;
+            used = 0;
+        }
         try {
             do {
+                if (stream && !writing) {
+                    const hit = stream.groups.get(count);
+                    if (hit && hit.after.cost <= budget - charged && hit.written <= output.bytes.length
+                        && hit.low === low && hit.high === high && hit.value === value && hit.mask === mask && hit.byte === byte) {
+                        flush();
+                        if (index.admit(hit, cursor, previous)) {
+                            const {codes, after} = hit;
+                            previous = hit.next;
+                            charged += after.cost;
+                            sum += codes.length;
+                            committedLow = low = after.low;
+                            committedHigh = high = after.high;
+                            committedValue = value = after.value;
+                            committedMask = mask = after.mask;
+                            committedByte = byte = after.byte;
+                            committedCursor = cursor += hit.length;
+                            saved[0] = after.model < 0 ? base + 0x570 : after.model;
+                            r[1] = after.r1 < 0 ? base - after.r1 : after.r1;
+                            r[12] = after.ip;
+                            for (let i = 0; i < codes.length; i++) {
+                                const code = codes[i];
+                                expand(code & 511, code >>> 9, i === codes.length - 1);
+                            }
+                            continue;
+                        }
+                    }
+                    previous = null;
+                }
+                if (writing && !group) {
+                    group = {count, low, high, value, mask, byte, cursor, initial: charged,
+                        first: !previous, before: previous || index.snapshot()};
+                }
                 const range = high - low;
                 limit = budget - charged;
                 cost = 43;
@@ -162,7 +329,7 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
                 cost += 23 + ties * 6 + (swapped ? 8 : 0) + rank * 5;
                 let finalR1 = swapped ? symbolCharacter : base + 0x84 + symbol * 4;
                 let finalIp = 0xffffffff;
-                let length = 1, matchStart = 0, rawMatchStart = 0;
+                let length = 1, distance = 0;
                 if (symbolCharacter >= 256) {
                     const positionRange = high - low, positionTotal = word(0xa5c);
                     cost += 38;
@@ -173,7 +340,7 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
                     const positionNormalizations = normalize();
                     finalR1 = positionNormalizations ? mask : lastR1;
                     finalIp = lastIp;
-                    rawMatchStart = (ring - position - 1) >>> 0; matchStart = rawMatchStart & 4095;
+                    distance = position + 1;
                     length = symbolCharacter - 253;
                     const odd = (length >>> 1) + ((count & 1) && (length & 1) ? 1 : 0);
                     cost += 19 + length * 25 + odd * 5;
@@ -196,38 +363,25 @@ export function createOriginalSymbolStep({registers, object, input, output, stac
 
                 committedLow = low; committedHigh = high; committedValue = value;
                 committedMask = mask; committedByte = byte; committedCursor = cursor;
-                match = symbolCharacter >= 256;
-                saved[0] = savedModelR4; saved[1] = symbolCharacter;
-                saved[3] = match ? symbolCharacter : last; saved[4] = r[5]; saved[5] = ring;
-                saved[7] = r[8]; saved[8] = r[10];
-                for (let i = 0; i < length; i++) {
-                    last = match ? history[(matchStart + i) & 4095] : symbolCharacter;
-                    if (!(count & 1)) pair = last;
-                    else {
-                        output.bytes[count - 1] = pair;
-                        output.bytes[count] = last;
-                    }
-                    history[ring] = last; ring = (ring + 1) & 4095; count++;
-                }
-                if (match) {
-                    r[0] = rawMatchStart; r[5] = matchStart; r[8] = length; r[9] = base + 0x5434; r[10] = length;
-                } else r[0] = symbolCharacter;
+                saved[0] = savedModelR4;
+                expand(symbolCharacter, distance, true);
                 r[1] = finalR1; r[12] = finalIp;
                 charged += cost;
                 sum++;
+                if (group) {
+                    codes[used++] = symbolCharacter | (distance << 9);
+                    // Encode addresses relative to the current object.
+                    residue4 = normalizations ? savedModelR4 : -1;
+                    residue1 = match || swapped ? finalR1 : -(0x84 + symbol * 4);
+                    if (used === codes.length) saveGroup();
+                }
             } while (continuous && charged < budget && sum <= 0x7ffe);
         } catch (error) {
             if (error !== decline) throw error;
         }
         if (!charged) return 0;
-        // Prefix updates cannot leave gaps. Only complete groups are pending.
-        if (pending) {
-            for (let group = 0; pending[group]; group++) {
-                const increment = pending[group], start = 0x570 / 4 + group * 16;
-                for (let i = start; i < start + 16; i++) model[i] += increment;
-                pending[group] = 0;
-            }
-        }
+        if (used) saveGroup();
+        flush();
         setWord(0x78, committedLow); setWord(0x7c, committedHigh); setWord(0x80, committedValue);
         setWord(0x6c, committedMask); setWord(0x70, committedByte); setWord(0x64, committedCursor);
         setWord(0x60, count); setStackWord(fp - 0x38, count);
@@ -257,7 +411,8 @@ export function createOriginalSymbolFactory(entries) {
             || reg + 64 > size || [cpsr, n, z, c, v, t].some(offset => (offset & 3) || offset + 4 > size)
             || (reg & 3)) throw new TypeError('Original semantic CPU geometry');
         const overlap = (a, an, b, bn) => a < b + bn && b < a + an;
-        const stats = diagnostics ? {contexts: 0, inputSpans: 0} : null;
+        const stats = diagnostics ? {contexts: 0, inputSpans: 0, recorded: 0, reused: 0} : null;
+        const cache = continuous && createArithmeticIndex(36 * 1024 * 1024, stats);
         return {abi: 'original-resource-symbol-v1', stats, entries: entries.map(row => {
             const registers = new Uint32Array(17);
             let cached = null;
@@ -290,12 +445,12 @@ export function createOriginalSymbolFactory(entries) {
                     const stack = {base: stackAddress, view: new DataView(buffer, stackHost, 128)};
                     candidate = {buffer, cpu, generation, asid, mappingLow, mappingHigh, objectAddress, fp, sp,
                         object, output, input, total, objectHost, outputHost, stackHost,
-                        step: createOriginalSymbolStep({registers, object, input, output, stack, codeBase: row.codeBase, continuous})};
+                        step: createSymbolStep({registers, object, input, output, stack, codeBase: row.codeBase, continuous}, cache)};
                 }
                 const cursor = candidate.object.view.getUint32(0x64, true);
                 if (cursor < candidate.input.base || cursor + 8 > candidate.input.base + candidate.input.bytes.length) {
                     if (stats) stats.inputSpans++;
-                    let bytes = Math.min(continuous ? 2048 : 64, 4096 - (cursor & 4095));
+                    let bytes = Math.min(continuous ? 4096 : 64, 4096 - (cursor & 4095));
                     const inputHost = span(cursor, bytes, false);
                     if (!inputHost) return 0;
                     // A mapped page can contain other decoder allocations.
