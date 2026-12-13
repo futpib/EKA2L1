@@ -1034,7 +1034,9 @@ namespace eka2l1 {
      * of preferable drive (usually internal).
     */
     eka2l1::central_repo *central_repo_server::load_repo(eka2l1::io_system *io, device_manager *mngr, const std::uint32_t key) {
-        eka2l1::central_repo repo;
+        // Text repositories only set fields present in the source file.
+        // A later save also serializes the optional timestamp and policy.
+        eka2l1::central_repo repo{};
         if (load_repo_adv(io, mngr, &repo, key, false) != 0) {
             return nullptr;
         }
@@ -1064,7 +1066,7 @@ namespace eka2l1 {
 
         if (!repo) {
             // Load
-            eka2l1::central_repo trepo;
+            eka2l1::central_repo trepo{};
             if (load_repo_adv(io, mngr, &trepo, key, true) != 0) {
                 return nullptr;
             }

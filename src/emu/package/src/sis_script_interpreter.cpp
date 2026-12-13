@@ -681,7 +681,9 @@ namespace eka2l1 {
 
             for (auto &wrap_mini_pkg : install_block.controllers.fields) {
                 sis_controller *ctrl = reinterpret_cast<sis_controller *>(wrap_mini_pkg.get());
-                sis_registry_tree child_tree;
+                // A child controller can omit registry fields just like the root.
+                // Start both with the same defaults before writing the SIS registry.
+                sis_registry_tree child_tree{};
 
                 if (interpret(ctrl, child_tree, crr_blck_idx)) {
                     parent_tree.embeds.push_back(std::move(child_tree));
