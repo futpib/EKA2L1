@@ -13,6 +13,10 @@
 #include <config/app_settings.h>
 #include <config/config.h>
 #include <cpu/arm_interface.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_js.h>
+extern "C" int eka2l1_semantic_configure(int diagnostics);
+#endif
 #if defined(EKA2L1_COUNTED_JS)
 #include <cpu/aot/counted_js.h>
 extern "C" int eka2l1_counted_configure(int diagnostics);
@@ -232,6 +236,15 @@ EMSCRIPTEN_KEEPALIVE const char *eka2l1_js_census() {
     state->report = state->census->json();
     return state->report.c_str();
 }
+
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+EMSCRIPTEN_KEEPALIVE int eka2l1_js_semantic(int diagnostics) {
+    return checked([&]() {
+        if (state->running || (diagnostics != 0 && diagnostics != 1)) return -1;
+        return eka2l1_semantic_configure(diagnostics);
+    });
+}
+#endif
 
 EMSCRIPTEN_KEEPALIVE int eka2l1_js_counted(int diagnostics) {
     return checked([&]() {
@@ -583,19 +596,26 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_js_launch(std::uint32_t uid) {
                 const auto size = screen->current_mode().size;
                 state->graphics->update_surface_size(size);
                 builder.set_swapchain_size(size);
-                builder.backup_state();
-                for (const auto feature : {drivers::graphics_feature::cull, drivers::graphics_feature::depth_test,
-                    drivers::graphics_feature::blend, drivers::graphics_feature::stencil_test,
-                    drivers::graphics_feature::clipping}) builder.set_feature(feature, false);
-                eka2l1::rect viewport; viewport.size = size;
-                builder.set_viewport(viewport);
-                builder.clear({0.816f, 0.816f, 0.816f, 1.0f, 0.0f, 0.0f}, drivers::draw_buffer_bit_color_buffer);
-                builder.set_texture_filter(screen->screen_texture, true, drivers::filter_option::linear);
-                builder.set_texture_filter(screen->screen_texture, false, drivers::filter_option::linear);
-                eka2l1::rect destination; destination.size = size;
-                eka2l1::rect source = destination; source.size *= screen->display_scale_factor;
-                builder.draw_bitmap(screen->screen_texture, 0, destination, source, {0, 0}, 0.0f, 0);
-                builder.load_backup_state();
+                const auto draw_texture = [&]() {
+                    builder.backup_state();
+                    for (const auto feature : {drivers::graphics_feature::cull, drivers::graphics_feature::depth_test,
+                        drivers::graphics_feature::blend, drivers::graphics_feature::stencil_test,
+                        drivers::graphics_feature::clipping}) builder.set_feature(feature, false);
+                    eka2l1::rect viewport; viewport.size = size;
+                    builder.set_viewport(viewport);
+                    builder.clear({0.816f, 0.816f, 0.816f, 1.0f, 0.0f, 0.0f}, drivers::draw_buffer_bit_color_buffer);
+                    builder.set_texture_filter(screen->screen_texture, true, drivers::filter_option::linear);
+                    builder.set_texture_filter(screen->screen_texture, false, drivers::filter_option::linear);
+                    eka2l1::rect destination; destination.size = size;
+                    eka2l1::rect source = destination; source.size *= screen->display_scale_factor;
+                    builder.draw_bitmap(screen->screen_texture, 0, destination, source, {0, 0}, 0.0f, 0);
+                    builder.load_backup_state();
+                };
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+                auto *driver = static_cast<drivers::shared_graphics_driver *>(state->graphics.get());
+                if (screen->display_scale_factor != 1.0f || !driver->blit_to_canvas(screen->screen_texture, size.x, size.y))
+#endif
+                    draw_texture();
                 int status = -100;
                 builder.present(&status);
                 auto list = builder.retrieve_command_list();
@@ -711,6 +731,9 @@ EMSCRIPTEN_KEEPALIVE const char *eka2l1_js_error() { return state ? state->error
 EMSCRIPTEN_KEEPALIVE int eka2l1_js_shutdown() {
     if (!state || state->busy) return -1;
     state->system.reset();
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    arm::semantic_js::reset();
+#endif
 #if defined(EKA2L1_COUNTED_DIRECT_JS)
     arm::direct_js::reset();
 #endif

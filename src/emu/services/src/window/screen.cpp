@@ -34,6 +34,10 @@
 #include <kernel/timing.h>
 #include <thread>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 namespace eka2l1::epoc {
     struct window_drawer_walker : public window_tree_walker {
         drivers::graphics_command_builder &builder_;
@@ -226,8 +230,26 @@ namespace eka2l1::epoc {
     }
 
     bool screen::update_direct_framebuffer() {
+#if defined(__wasm_simd128__)
+        // Most of the panel is unchanged between refreshes. Compare whole
+        // cache lines before falling back to the byte tail on short strides.
+        const auto compare = [](const std::uint8_t *a, const std::uint8_t *b, std::size_t bytes) {
+            for (; bytes >= 128; bytes -= 128, a += 128, b += 128) {
+                v128_t diff = wasm_i32x4_splat(0);
+#pragma clang loop unroll(full)
+                for (unsigned i = 0; i < 128; i += 16)
+                    diff = wasm_v128_or(diff, wasm_v128_xor(wasm_v128_load(a + i), wasm_v128_load(b + i)));
+                if (wasm_v128_any_true(diff)) return 1;
+            }
+            for (; bytes >= 16; bytes -= 16, a += 16, b += 16)
+                if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(a), wasm_v128_load(b)))) return 1;
+            return std::memcmp(a, b, bytes);
+        };
+#else
+        const auto compare = std::memcmp;
+#endif
         return screen_buffer_chunk && direct_framebuffer.update(screen_buffer_ptr(),
-            screen_buffer_byte_width(dsa_disp_mode), current_mode().size.y);
+            screen_buffer_byte_width(dsa_disp_mode), current_mode().size.y, compare);
     }
 
     void screen::present_framebuffer(drivers::graphics_driver *driver, kernel_system *kern,

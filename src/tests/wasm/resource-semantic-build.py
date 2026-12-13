@@ -25,7 +25,11 @@ def main():
     parser.add_argument('--optimizer-loader', type=Path)
     parser.add_argument('--wasm', action='store_true',
                         help='Build the unshared Wasm CPU fixture with native Wasm exceptions')
+    parser.add_argument('--direct', action='store_true',
+                        help='Exercise direct JS dispatch and multi-quantum admission')
     args = parser.parse_args()
+    if args.direct and not args.wasm:
+        parser.error('--direct requires --wasm')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     report = {'schema': 1, 'pass': False, 'scope': 'Sparse actual original CPU fixture. Current CPU sources override disclosed configured support archives. Fixture-owned normal RAM is not a proof of production MMU publication or native game frames/audio.', 'errors': []}
@@ -53,6 +57,10 @@ def main():
                    'aot/loop_bridge.cpp', 'aot/region_bridge.cpp', 'aot/loop_js.cpp',
                    'aot/region_js.cpp', 'aot/word_increment.cpp',
                    'dyncom/arm_dyncom.cpp', 'dyncom/arm_dyncom_interpreter.cpp']
+        if args.direct:
+            sources = ['aot/semantic_js.cpp', 'aot/semantic_bridge.cpp',
+                       'dyncom/arm_dyncom.cpp', 'dyncom/arm_dyncom_interpreter.cpp']
+            pin(CPU / 'src/aot/semantic_pixels.h')
         source_files = [CPU / 'src' / name for name in sources]
         includes = [CPU / 'include', ROOT / 'src/emu/common/include',
                     ROOT / 'src/external/spdlog/include', ROOT / 'src/external/fmt/include',
@@ -81,7 +89,10 @@ def main():
             env['NODE_OPTIONS'] = '--import=' + json.dumps(str(loader))
             report['optimizer_setup'] = {'node_options': env['NODE_OPTIONS'], 'files': {key: value for key, value in pins.items() if str(loader.parent) in key}}
         flags = ['-std=gnu++20', '-O3', '-fwasm-exceptions' if args.wasm else '-fexceptions']
-        flags += ['-DEKA2L1_' + name + '=1' for name in ['COOPERATIVE_JS', 'COUNTED_JS', 'COUNTED_LOOP_JS', 'COUNTED_REGION_JS', 'WORD_INCREMENT_JS', 'PACKED_PIXEL_JS', 'COUNTED_DIRECT_JS']]
+        if args.direct:
+            flags += ['-DEKA2L1_COOPERATIVE_JS=1', '-DEKA2L1_DIRECT_SEMANTICS=1', '-msimd128']
+        else:
+            flags += ['-DEKA2L1_' + name + '=1' for name in ['COOPERATIVE_JS', 'COUNTED_JS', 'COUNTED_LOOP_JS', 'COUNTED_REGION_JS', 'WORD_INCREMENT_JS', 'PACKED_PIXEL_JS', 'COUNTED_DIRECT_JS']]
         flags += ['-I' + str(directory) for directory in includes]
         flags += ['-Wl,--start-group', *[str(out / 'configured-build' / name) for name in libraries], '-Wl,--end-group', '--no-entry', f'-sWASM={int(args.wasm)}', '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=web,node', '-sINITIAL_MEMORY=134217728', '-sALLOW_MEMORY_GROWTH=0', '-sASSERTIONS=1', '-sABORTING_MALLOC=0', '-sEXPORTED_FUNCTIONS=_malloc,_free', '-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString']
         if not args.wasm:

@@ -1,11 +1,17 @@
 #include <cpu/aot/semantic_js.h>
-#include <cpu/aot/counted_js.h>
 #include <cpu/arm_interface.h>
+#if !defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/counted_js.h>
 #include <cpu/aot/loop_js.h>
+#endif
 #include <cpu/dyncom/armstate.h>
 #include <emscripten/emscripten.h>
 #include <atomic>
 #include <cstddef>
+
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include "semantic_pixels.h"
+#endif
 
 static_assert(sizeof(eka2l1::arm::semantic_js::source_span) == 12);
 extern "C" {
@@ -14,19 +20,40 @@ EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_resolve(ARMul_State *cpu, unsigned
 }
 }
 EM_JS(unsigned, semantic_call, (ARMul_State *cpu, unsigned function_index, unsigned budget,
-        unsigned generation, unsigned asid, unsigned mapping_low, unsigned mapping_high), {
+        unsigned generation, unsigned asid, unsigned mapping_low, unsigned mapping_high, unsigned epoch), {
     try {
-        var result = Module['__semanticFunctions'][function_index](cpu, budget, generation, asid, mapping_low, mapping_high);
-        if (!Number.isInteger(result) || result < 0 || result > budget) throw Error('Invalid original semantic count');
+        var result = Module['__semanticFunctions'][function_index](cpu, budget, generation, asid, mapping_low, mapping_high, epoch);
+        if (!Number.isInteger(result) || result < 0 || result > 1048576) throw Error('Invalid original semantic count');
         return result >>> 0;
     } catch (error) { Module['__semanticError'] = String(error); return 0xffffffff; }
 });
 static unsigned execute_semantic(ARMul_State *cpu, unsigned function, unsigned budget) {
     const auto mapping = cpu->parent()->code_mapping_generation->load(std::memory_order_acquire);
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    const auto epoch = eka2l1::arm::semantic_js::cache_epoch();
+#else
+    const unsigned epoch = 0;
+#endif
     return semantic_call(cpu, function, budget, cpu->trans_gen, cpu->instruction_cache_asid,
-        static_cast<unsigned>(mapping), static_cast<unsigned>(mapping >> 32));
+        static_cast<unsigned>(mapping), static_cast<unsigned>(mapping >> 32), epoch);
 }
 extern "C" {
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_limit(ARMul_State *cpu) {
+    return eka2l1::arm::semantic_js::available(cpu);
+}
+EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_repeat(ARMul_State *cpu, unsigned pc, unsigned period,
+        unsigned iterations, unsigned scheduler, unsigned tick) {
+    return eka2l1::arm::semantic_js::repeat(cpu, pc, period, iterations, scheduler, tick);
+}
+EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
+        unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics,
+        const unsigned *exits, unsigned exit_count, int thumb, const std::uint8_t *starts, unsigned extent) {
+    if (thumb != 0 && thumb != 1) return 0;
+    return eka2l1::arm::semantic_js::bind(asid, pc, words, count, function, sources, source_count,
+        execute_semantic, diagnostics != 0, exits, exit_count, thumb != 0, starts, extent);
+}
+#else
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_register(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
         unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics, int original_fallback,
         const unsigned *exits, unsigned exit_count, int thumb) {
@@ -35,16 +62,25 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_register(unsigned asid, unsigned pc, co
             execute_semantic, diagnostics != 0, original_fallback != 0, exits, exit_count, thumb != 0)) return 0;
     return eka2l1::arm::counted_js::bind_semantic(asid, pc, words, count, function, thumb != 0);
 }
+#endif
 }
 EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnostics, unsigned shifter,
-        unsigned max_entries, unsigned max_exits), {
+        unsigned max_entries, unsigned max_exits, int direct), {
     try {
         const factory = Module['semanticFactory'];
+        delete Module['__semanticFunctions'];
+        Module['__semanticError'] = Module['__semanticBindings'] = null;
+        Module['__semanticCalls'] = Module['__semanticInstructions'] = null;
         if (typeof factory !== 'function') return 0;
         if (count !== 8 || layout & 3 || layout + count * 4 > HEAPU8.length) throw Error('Invalid semantic CPU layout');
         const geometry = Array.from(HEAPU32.subarray(layout >>> 2, (layout >>> 2) + count));
-        const product = factory({geometry, shifterCarry: shifter, diagnostics: diagnostics !== 0, memory: {buffer: HEAPU8.buffer},
-            heap: () => HEAPU8, resolve: Module['_eka2l1_semantic_resolve']});
+        const environment = {geometry, shifterCarry: shifter, diagnostics: diagnostics !== 0, memory: {buffer: HEAPU8.buffer},
+            heap: () => HEAPU8, resolve: Module['_eka2l1_semantic_resolve']};
+        if (direct) Object.assign(environment, {
+            continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
+            expand: Module['_expand_555'], strip: Module['_get_blend_strip'](), blend: Module['_mix555']
+        });
+        const product = factory(environment);
         const thumbEntries = product?.abi === 'original-thumb-entry-boundary-symbol-v1';
         const boundaries = thumbEntries || product?.abi === 'original-boundary-symbol-v1';
         if (!product || (!boundaries && product.abi !== 'original-resource-symbol-v1')
@@ -75,7 +111,21 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                 if (!Array.isArray(exits) || exits.length > max_exits || exits.some(x => !integer(x) || (x & 3))
                     || (exits.length && !boundaries)) throw Error('Invalid semantic exits');
                 const sources = put(spans), exitPointer = exits.length ? put(exits) : 0;
-                if (!Module['_eka2l1_semantic_register'](row.asid, row.pc, words, row.words.length, index,
+                if (direct) {
+                    let pointer = 0, extent = 0;
+                    if (row.starts !== undefined) {
+                        if (!(row.starts instanceof Uint8Array) || !row.starts.length || row.starts.length > 131072)
+                            throw Error('Invalid static ARM index');
+                        extent = row.starts.length;
+                        pointer = Module['_malloc'](extent);
+                        if (!pointer) throw Error('Static ARM index allocation');
+                        allocations.push(pointer);
+                        HEAPU8.set(row.starts, pointer);
+                    }
+                    if (!Module['_eka2l1_semantic_bind'](row.asid, row.pc, words, row.words.length, index,
+                        sources, row.sources.length, diagnostics, exitPointer, exits.length,
+                        row.thumb === true ? 1 : 0, pointer, extent)) throw Error('Direct semantic registration refused');
+                } else if (row.starts !== undefined || !Module['_eka2l1_semantic_register'](row.asid, row.pc, words, row.words.length, index,
                     sources, row.sources.length, diagnostics, row.originalFallback === true ? 1 : 0,
                     exitPointer, exits.length, row.thumb === true ? 1 : 0))
                     throw Error('Original semantic registration refused');
@@ -99,15 +149,28 @@ extern "C" {
 EMSCRIPTEN_KEEPALIVE double eka2l1_semantic_authentications() { return eka2l1::arm::semantic_js::authentications(); }
 EMSCRIPTEN_KEEPALIVE double eka2l1_semantic_resolutions() { return eka2l1::arm::semantic_js::resolutions(); }
 EMSCRIPTEN_KEEPALIVE double eka2l1_semantic_resolved_pages() { return eka2l1::arm::semantic_js::resolved_pages(); }
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+int eka2l1_semantic_configure(int diagnostics) {
+    constexpr int direct = 1;
+#else
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_configure(int diagnostics) {
+    constexpr int direct = 0;
+#endif
     eka2l1::arm::semantic_js::reset();
+#if !defined(EKA2L1_DIRECT_SEMANTICS)
     eka2l1::arm::counted_js::clear_semantics();
+#endif
     const unsigned layout[]{sizeof(ARMul_State), offsetof(ARMul_State, Reg), offsetof(ARMul_State, Cpsr),
         offsetof(ARMul_State, NFlag), offsetof(ARMul_State, ZFlag), offsetof(ARMul_State, CFlag),
         offsetof(ARMul_State, VFlag), offsetof(ARMul_State, TFlag)};
     const auto result = semantic_setup(layout, 8, diagnostics, offsetof(ARMul_State, shifter_carry_out),
-        eka2l1::arm::semantic_js::entry_limit, eka2l1::arm::semantic_js::exit_limit);
-    if (result <= 0) { eka2l1::arm::semantic_js::reset(); eka2l1::arm::counted_js::clear_semantics(); }
+        eka2l1::arm::semantic_js::entry_limit, eka2l1::arm::semantic_js::exit_limit, direct);
+    if (result <= 0) {
+        eka2l1::arm::semantic_js::reset();
+#if !defined(EKA2L1_DIRECT_SEMANTICS)
+        eka2l1::arm::counted_js::clear_semantics();
+#endif
+    }
     return result;
 }
 }

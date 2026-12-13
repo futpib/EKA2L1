@@ -1,4 +1,7 @@
 #include <cpu/aot/semantic_js.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_window.h>
+#endif
 #include <cpu/arm_interface.h>
 #include <cpu/dyncom/armstate.h>
 #include <common/code_tracking.h>
@@ -46,6 +49,39 @@ namespace eka2l1::arm::semantic_js {
     static std::uint64_t authentication_count = 0, resolution_count = 0, resolved_page_count = 0;
     static ARMul_State *active = nullptr;
     static proof *active_proof = nullptr;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    struct program_index {
+        std::uint32_t pc = 0, asid = 0, function = function_bit;
+        std::vector<std::uint8_t> starts;
+
+        bool contains(std::uint32_t space, std::uint32_t address) const {
+            const auto offset = (address - pc) / 4;
+            return space == asid && !(address & 3u) && offset < starts.size() && starts[offset];
+        }
+    };
+    static program_index program;
+    static std::array<std::uint8_t, 64> entries{};
+    static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
+    std::uint32_t cache_epoch() { return epoch; }
+
+    std::uint32_t available(ARMul_State *cpu) {
+        auto *window = quantum_window::active;
+        if (!window || cpu != active || !active_proof || cpu->NumInstrsToExecute != quantum_window::quantum) return 0;
+        active_limit = window->available(active_budget);
+        return active_limit;
+    }
+    std::uint32_t repeat(ARMul_State *cpu, std::uint32_t pc, std::uint32_t period,
+            std::uint32_t iterations, std::uint32_t scheduler, std::uint32_t tick) {
+        auto *window = quantum_window::active;
+        // An SVC subtracts the retired prefix from DynCom's budget. A poll
+        // includes these calls, so its final period can fit a shortened slice.
+        // The scheduler verifies both the period and PC again on return.
+        if (!window || cpu != active || !active_proof || active_limit
+            || cpu->NumInstrsToExecute > quantum_window::quantum || cpu->NumInstrsToExecute < period) return 0;
+        return window->repeat(pc, period, iterations, scheduler, tick);
+    }
+#endif
+
     static std::uint64_t mapping(ARMul_State *cpu) {
         const auto *generation = cpu->parent()->code_mapping_generation;
         return generation ? generation->load(std::memory_order_acquire) : 0;
@@ -64,6 +100,11 @@ namespace eka2l1::arm::semantic_js {
             if (bytes && begin <= std::numeric_limits<std::uintptr_t>::max() - bytes)
                 next.push_back({begin, bytes});
         };
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        add(reinterpret_cast<std::uintptr_t>(&program), sizeof(program));
+        add(reinterpret_cast<std::uintptr_t>(program.starts.data()), program.starts.capacity());
+        add(reinterpret_cast<std::uintptr_t>(entries.data()), sizeof(entries));
+#endif
         add(reinterpret_cast<std::uintptr_t>(records.data()), records.capacity() * sizeof(record));
         add(reinterpret_cast<std::uintptr_t>(proofs.data()), sizeof(proofs));
         for (const auto &item : records) {
@@ -106,11 +147,16 @@ namespace eka2l1::arm::semantic_js {
     void reset() {
         if (active) throw std::runtime_error("Semantic installation during execution");
         protected_spans_dirty = true;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        program = {};
+        entries.fill(0);
+        ++epoch;
+#endif
         records.clear();
         authentication_count = resolution_count = resolved_page_count = 0;
         for (auto &item : proofs) item = {};
     }
-    bool install(std::uint32_t asid, std::uint32_t pc, std::uint32_t function,
+    static bool install_record(std::size_t word_limit, std::uint32_t asid, std::uint32_t pc, std::uint32_t function,
             const source_span *sources, std::size_t count, executor invoke, bool diagnostics, bool original_fallback,
             const std::uint32_t *exits, std::size_t exit_count, bool thumb) {
         if (active || std::any_of(proofs.begin(), proofs.end(), [](const auto &item) { return item.cpu != nullptr; })
@@ -124,7 +170,7 @@ namespace eka2l1::arm::semantic_js {
             const auto &source = sources[i];
             if (!source.words || !source.count || source.count > 4096 || (source.pc & 3u)
                 || source.count > (std::uint64_t(0x100000000ull) - source.pc) / 4
-                || (words += source.count) > 16384) return false;
+                || (words += source.count) > word_limit) return false;
             item.sources.push_back({source.pc, {source.words, source.words + source.count}});
         }
         for (std::size_t i = 0; i < exit_count; ++i) {
@@ -139,8 +185,100 @@ namespace eka2l1::arm::semantic_js {
         records.push_back(std::move(item));
         return true;
     }
+    bool install(std::uint32_t asid, std::uint32_t pc, std::uint32_t function,
+            const source_span *sources, std::size_t count, executor invoke, bool diagnostics, bool original_fallback,
+            const std::uint32_t *exits, std::size_t exit_count, bool thumb) {
+        return install_record(16384, asid, pc, function, sources, count, invoke, diagnostics, original_fallback,
+            exits, exit_count, thumb);
+    }
+
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    // The direct path has no decoded block catalogue. Require a complete
+    // matching entry within one of the authenticated original spans.
+    static bool covers(const source_span &source, std::uint32_t pc, const std::uint32_t *words,
+            std::size_t length, bool thumb) {
+        const auto width = thumb ? 2u : 4u;
+        if (!source.words || source.count > 4096 || pc < source.pc || (source.pc & 3u)
+            || std::uint64_t(pc - source.pc) + length * width > source.count * 4) return false;
+        for (std::size_t i = 0; i < length; ++i) {
+            const auto offset = pc - source.pc + i * width;
+            const auto word = source.words[offset / 4];
+            if (words[i] != (thumb ? (word >> ((offset & 2) * 8)) & 0xffffu : word)) return false;
+        }
+        return true;
+    }
+    static std::size_t slot(std::uint32_t pc) {
+        return ((pc >> 1) ^ (pc >> 9)) % entries.size();
+    }
+    bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
+            std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
+            const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent) {
+        if (function != records.size() || !words || !length || length > 4096 || !sources || !count || count > 64
+            || !std::any_of(sources, sources + count, [&](const auto &span) { return covers(span, pc, words, length, thumb); }))
+            return false;
+        if (starts || extent) {
+            if (!starts || !extent || extent > 131072 || thumb || exit_count || !program.starts.empty()) return false;
+            // The dense index covers only a contiguous prefix. Extra spans
+            // authenticate any out-of-line functions used inside these blocks.
+            std::size_t end = 0;
+            for (std::size_t i = 0; i < count && end < extent; ++i) {
+                if (sources[i].pc != pc + std::uint64_t(end) * 4 || sources[i].count > 4096) return false;
+                end += sources[i].count;
+            }
+            if (end != extent) return false;
+            for (std::size_t i = 0; i < extent; ++i) if (starts[i] > extent - i) return false;
+            program_index index{pc, asid, function, {starts, starts + extent}};
+            for (const auto &item : records) if (index.contains(item.asid, item.pc)) return false;
+            if (!install_record(131072, asid, pc, function, sources, count, invoke, diagnostics, true, nullptr, 0, false)) return false;
+            program = std::move(index);
+        } else {
+            if (program.contains(asid, pc) || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
+                    exits, exit_count, thumb)) return false;
+            auto i = slot(pc);
+            while (entries[i]) i = (i + 1) % entries.size();
+            entries[i] = static_cast<std::uint8_t>(function + 1);
+        }
+        return true;
+    }
+
+    static void publish(ARMul_State *cpu) {
+        cpu->Cpsr = (cpu->Cpsr & 0x0fffffdfu) | (cpu->NFlag << 31) | (cpu->ZFlag << 30)
+            | (cpu->CFlag << 29) | (cpu->VFlag << 28) | (cpu->TFlag << 5);
+    }
+    bool dispatch(ARMul_State *cpu, std::uint32_t &prefix) {
+        if (prefix >= cpu->NumInstrsToExecute || cpu->NumInstrsToExecute > quantum_window::quantum || records.empty()) return false;
+        const auto pc = cpu->Reg[15], space = cpu->instruction_cache_asid;
+        std::uint32_t function;
+        if (!cpu->TFlag && program.contains(space, pc)) {
+            function = program.function;
+        } else {
+            auto i = slot(pc);
+            for (;;) {
+                const auto key = entries[i];
+                if (!key) return false;
+                const auto &item = records[key - 1];
+                if (item.pc == pc && item.asid == space && item.thumb == bool(cpu->TFlag)) {
+                    function = item.function;
+                    break;
+                }
+                i = (i + 1) % entries.size();
+            }
+        }
+        const std::uint32_t remaining = cpu->NumInstrsToExecute - prefix;
+        publish(cpu);
+        const auto count = execute(cpu, remaining, function);
+        if (!count) return false;
+        publish(cpu);
+        prefix = count <= remaining ? prefix + count : quantum_window::active->retire(remaining, count);
+        return true;
+    }
+#endif
     static bool authenticate(ARMul_State *cpu, const record &item, proof &accepted) {
         protected_spans_dirty = true;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        // A previously usable RAM page may now hold authenticated code.
+        ++epoch;
+#endif
         accepted.valid = false; accepted.code.clear();
         if (item.diagnostics) ++authentication_count;
         const auto before_mapping = mapping(cpu), before_generation = std::uint64_t(cpu->trans_gen);
@@ -172,6 +310,21 @@ namespace eka2l1::arm::semantic_js {
         if (active || !budget || cpu->InBigEndianMode()
             || (!cpu->NirqSig && !(cpu->Cpsr & 0x80))
             || !common::code_tracking::skip_code_scans() || !mapping(cpu)) return 0;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        if (function >= records.size()) return 0;
+        const auto index = function;
+        const auto *found = &records[index];
+        const auto pc = cpu->Reg[15];
+        const bool indexed = program.function == function;
+        if (found->function != function || found->asid != cpu->instruction_cache_asid || found->thumb != bool(cpu->TFlag)
+            || (indexed ? !program.contains(found->asid, pc) : found->pc != pc)) return 0;
+        auto *accepted = &proofs[index];
+        if (accepted->cpu != cpu) {
+            *accepted = {};
+            accepted->cpu = cpu;
+            accepted->record_index = index;
+        }
+#else
         const auto found = std::find_if(records.begin(), records.end(), [&](const auto &item) {
             return item.function == function && item.asid == cpu->instruction_cache_asid
                 && item.pc == cpu->Reg[15] && item.thumb == bool(cpu->TFlag);
@@ -184,16 +337,29 @@ namespace eka2l1::arm::semantic_js {
             if (accepted == proofs.end()) return 0;
             accepted->cpu = cpu; accepted->record_index = index;
         }
+#endif
         if ((!accepted->valid || accepted->mapping != mapping(cpu) || accepted->generation != cpu->trans_gen)
             && !authenticate(cpu, *found, *accepted)) return 0;
         struct scope {
             scope(ARMul_State *cpu, proof *item) { active = cpu; active_proof = item; }
             ~scope() { active = nullptr; active_proof = nullptr; }
         } executing(cpu, &*accepted);
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        active_budget = budget;
+        active_limit = 0;
+#else
+        constexpr bool indexed = false;
+        constexpr unsigned active_limit = 0;
+        const auto pc = found->pc;
+#endif
         const auto count = found->invoke(cpu, function, budget);
-        const bool at_entry = cpu->Reg[15] == found->pc;
-        if (count > budget || (!at_entry && (!count || !found->has_exit(cpu->Reg[15])))
-            || cpu->TFlag != unsigned(at_entry && found->thumb)
+        const bool at_entry = cpu->Reg[15] == pc;
+        // Indexed code can branch indirectly. Only a retired instruction can
+        // exchange modes, and the next dispatch checks the new target afresh.
+        const bool invalid_target = indexed
+            ? ((!count && (!at_entry || cpu->TFlag)) || (cpu->Reg[15] & (cpu->TFlag ? 1u : 3u)))
+            : ((!at_entry && (!count || !found->has_exit(cpu->Reg[15]))) || cpu->TFlag != unsigned(at_entry && found->thumb));
+        if ((count > budget && count > active_limit) || invalid_target
             || cpu->instruction_cache_asid != found->asid
             || cpu->trans_gen != accepted->generation || mapping(cpu) != accepted->mapping)
             throw std::runtime_error("Invalid semantic original boundary");
@@ -230,6 +396,9 @@ namespace eka2l1::arm::semantic_js {
     void forget(ARMul_State *cpu) {
         if (active == cpu) throw std::runtime_error("Retiring active semantic CPU");
         protected_spans_dirty = true;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        ++epoch;
+#endif
         for (auto &item : proofs) if (item.cpu == cpu) item = {};
     }
 }

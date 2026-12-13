@@ -17,6 +17,9 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_js.h>
+#endif
 #include <cpu/dyncom/arm_dyncom.h>
 #include <cpu/dyncom/arm_dyncom_interpreter.h>
 #include <cpu/dyncom/arm_dyncom_trans.h>
@@ -47,6 +50,9 @@ namespace eka2l1::arm {
     }
 
     dyncom_core::~dyncom_core() {
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        semantic_js::forget(state_.get());
+#endif
 #if defined(EKA2L1_COOPERATIVE_JS) && defined(EKA2L1_WORD_INCREMENT_JS)
         word_increment::forget(state_.get());
 #endif

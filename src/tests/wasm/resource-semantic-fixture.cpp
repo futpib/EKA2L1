@@ -1,11 +1,16 @@
 #include <cpu/dyncom/arm_dyncom.h>
 #include <cpu/dyncom/arm_dyncom_interpreter.h>
 #include <cpu/12l1r/exclusive_monitor.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_window.h>
+extern "C" int eka2l1_semantic_configure(int diagnostics);
+#else
 #include <cpu/aot/counted_js.h>
 #include <cpu/aot/loop_js.h>
 #include <cpu/aot/region_js.h>
 #include <cpu/aot/direct_js.h>
 #include <cpu/aot/word_increment.h>
+#endif
 #include <cpu/aot/semantic_js.h>
 #include <emscripten/emscripten.h>
 #include <common/log.h>
@@ -69,14 +74,33 @@ EMSCRIPTEN_KEEPALIVE unsigned guard_run(unsigned budget,unsigned function){
 }
 EMSCRIPTEN_KEEPALIVE const char *guard_error(){return result.c_str();}
 EMSCRIPTEN_KEEPALIVE void ref_trace(unsigned enabled){auto &f=get();if(enabled)f.callbacks<true>();else f.callbacks<false>();}
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+EMSCRIPTEN_KEEPALIVE int ref_bind(int diagnostics){return eka2l1_semantic_configure(diagnostics);}
+EMSCRIPTEN_KEEPALIVE void ref_unbind(){semantic_js::reset();}
+EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return semantic_js::cache_epoch();}
+EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
+EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigned tick,unsigned initial){
+ struct Slice {unsigned cap,scheduler,tick,paid;} slice{cap,scheduler,tick,0};
+ semantic_js::quantum_window window{&slice,ref_state()->Reg[15],
+  [](void *opaque,unsigned expected,unsigned now){
+   const auto &s=*static_cast<Slice *>(opaque);
+   return (!expected||(expected==s.scheduler&&now==s.tick))?s.cap-s.paid:0u;
+  },
+  [](void *opaque,unsigned slots){static_cast<Slice *>(opaque)->paid+=slots;}};
+ const auto last=ref_run(initial?initial:semantic_js::quantum_window::quantum);
+ if(window.repeated&&(window.start_pc!=ref_state()->Reg[15]||last!=window.period))return 0xffffffffu;
+ return slice.paid+last+window.repeated;
+}
+#else
 EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();counted_js::enabled=loop_js::enabled=region_js::enabled=word_increment::enabled=direct_js::enabled=false;f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_counted_run(unsigned budget){auto &f=get();loop_js::enabled=region_js::enabled=word_increment::enabled=direct_js::enabled=false;if(!counted_js::enabled)throw std::runtime_error("Counted route is not configured");f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_semantic_run(unsigned budget){auto &f=get();region_js::enabled=word_increment::enabled=direct_js::enabled=false;if(!counted_js::enabled||!loop_js::enabled)throw std::runtime_error("Selected route is not configured");f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_semantic_direct(unsigned budget,unsigned function){return semantic_js::execute(matched_kernel_access::state(get().cpu),budget,function);}
 EMSCRIPTEN_KEEPALIVE unsigned ref_original_run(unsigned budget){const bool enabled=counted_js::enabled;const auto result=ref_run(budget);counted_js::enabled=enabled;return result;}
+EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return *direct_js::epoch_address();}
+#endif
 EMSCRIPTEN_KEEPALIVE unsigned ref_cache_size(){return ref_state()->instruction_cache.size();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_cache_top(){return ref_state()->trans_cache_buf_top;}
-EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return *direct_js::epoch_address();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_forget_entry(unsigned pc){auto*s=ref_state();const auto key=s->make_instruction_cache_key(pc);const auto removed=s->instruction_cache.erase(key);auto&slot=s->block_l1_cache[ARMul_State::block_l1_index(key)];if(slot.key==key)slot.key=ARMul_State::BLOCK_L1_EMPTY;return removed;}
 EMSCRIPTEN_KEEPALIVE void ref_enable_tlb(unsigned enabled){auto&f=get();f.cpu.mem_cache()->flush();f.cache_pages=enabled!=0;if(enabled)for(auto&m:f.maps)for(std::uint64_t page=(std::uint64_t(m.base)+4095)&~4095ull;page+4096<=std::uint64_t(m.base)+m.bytes.size();page+=4096)f.seed_page(static_cast<unsigned>(page),m);}
 EMSCRIPTEN_KEEPALIVE unsigned ref_tlb_tag(unsigned a,unsigned permission){auto*t=get().cpu.mem_cache();const auto&e=t->entries[t->index(a)];return permission==1?e.read_addr:permission==2?e.write_addr:e.execute_addr;}

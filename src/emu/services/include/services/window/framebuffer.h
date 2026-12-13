@@ -32,7 +32,8 @@ namespace eka2l1::epoc {
             std::memcpy(previous_.data(), data, previous_.size());
         }
 
-        bool update(const std::uint8_t *data, std::size_t stride, std::size_t rows) {
+        template <typename Compare = decltype(&std::memcmp)>
+        bool update(const std::uint8_t *data, std::size_t stride, std::size_t rows, Compare compare = std::memcmp) {
             if (stride_ != stride || written_rows_.size() != rows) {
                 reset(data, stride, rows);
                 return false;
@@ -41,7 +42,7 @@ namespace eka2l1::epoc {
             for (std::size_t y = 0; y < rows; ++y) {
                 auto *previous = previous_.data() + y * stride;
                 const auto *current = data + y * stride;
-                if (std::memcmp(previous, current, stride) != 0) {
+                if (compare(previous, current, stride) != 0) {
                     std::memcpy(previous, current, stride);
                     written_rows_[y] = true;
                     changed = true;

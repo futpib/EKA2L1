@@ -330,3 +330,7 @@ endif ()
 
 target_include_directories(drivers PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cubeb/src)
 target_include_directories(drivers PRIVATE ${PROJECT_SOURCE_DIR}/src/external/minimp3)
+
+if(EKA2L1_DIRECT_SEMANTICS)
+    set_source_files_properties(src/graphics/backend/graphics_driver_shared.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
+endif()

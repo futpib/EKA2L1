@@ -88,6 +88,7 @@ namespace eka2l1 {
             void queue_thread_ready(kernel::thread *thr);
             void dequeue_thread_from_ready(kernel::thread *thr);
 
+            bool can_continue();
             void reschedule();
             void unschedule_wakeup();
             bool schedule(kernel::thread *thread);

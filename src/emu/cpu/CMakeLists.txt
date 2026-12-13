@@ -174,7 +174,16 @@ if(EKA2L1_COOPERATIVE_JS AND EKA2L1_COUNTED_LOOP_JS)
         include/cpu/aot/loop_js.h
         include/cpu/aot/loop_pattern.h
         src/aot/loop_js.cpp
-        src/aot/loop_bridge.cpp
+        src/aot/loop_bridge.cpp)
+endif()
+
+if(EKA2L1_DIRECT_SEMANTICS)
+    target_compile_definitions(cpu PUBLIC EKA2L1_DIRECT_SEMANTICS=1)
+    target_sources(cpu PRIVATE include/cpu/aot/semantic_window.h src/aot/semantic_pixels.h)
+    set_source_files_properties(src/aot/semantic_bridge.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
+endif()
+if(EKA2L1_COUNTED_LOOP_JS OR EKA2L1_DIRECT_SEMANTICS)
+    target_sources(cpu PRIVATE
         include/cpu/aot/semantic_js.h
         src/aot/semantic_js.cpp
         src/aot/semantic_bridge.cpp)

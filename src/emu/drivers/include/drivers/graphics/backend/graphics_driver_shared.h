@@ -120,6 +120,11 @@ namespace eka2l1::drivers {
 
         virtual void bind_swapchain_framebuf() = 0;
 
+#if defined(EKA2L1_COOPERATIVE_JS)
+        // Synchronous WebGL2 only. Decline when the normal scaled draw is needed.
+        bool blit_to_canvas(drivers::handle h, int width, int height);
+#endif
+
         /**
          * Read pixels directly from a bitmap's FBO. Must be called from the
          * graphics thread (e.g. inside a display hook). Does NOT go through the

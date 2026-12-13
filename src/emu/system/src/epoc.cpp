@@ -35,6 +35,10 @@
 
 #include <system/consts.h>
 #include <system/epoc.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_window.h>
+#include <stdexcept>
+#endif
 #include <cpu/aot/watchdog.h>
 #include <cpu/aot/aot_runtime.h>
 #include <system/hal.h>
@@ -834,6 +838,7 @@ namespace eka2l1 {
         bool pending_watchdog = false;
         const auto compiled_before = arm::aot::compiled_function_count();
 #endif
+        std::uint32_t repeated_instructions = 0;
         if (to_run != nullptr) {
             common::performance::scope run_scope(common::performance::cpu_run);
             if (!should_step) {
@@ -843,9 +848,47 @@ namespace eka2l1 {
 #if defined(__EMSCRIPTEN__) && !defined(EKA2L1_COOPERATIVE_JS)
                 pending_watchdog = arm::aot::watchdog::request.exchange(0, std::memory_order_relaxed);
 #endif
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+                // An authenticated pure operation may span whole quanta, stopping
+                // before any timer deadline, change of thread or expiry of its turn.
+                arm::semantic_js::quantum_window window{this, cpu->get_pc(), [](void *opaque, unsigned expected, unsigned tick) -> unsigned {
+                    auto &sys = *static_cast<system_impl *>(opaque);
+                    auto *scheduler = sys.kern_->get_thread_scheduler();
+                    auto *thread = scheduler->current_thread();
+                    if (!thread || !scheduler->can_continue() || sys.kern_->should_terminate()
+                        || thread->get_remaining_screenticks() <= arm::semantic_js::quantum_window::quantum
+                        || sys.stub_->is_server_enabled() || sys.conf_->stepping) return 0;
+                    auto cap = std::min<unsigned>(arm::semantic_js::quantum_window::cap, thread->get_remaining_screenticks() - 1);
+                    if (expected) {
+                        // The only blocking poll allowed in a repeated slice is
+                        // a wait satisfied by a matching self-signal. Do not
+                        // elide logged, interrupted or externally signalled calls.
+                        const auto *local = thread->get_local_data();
+                        const auto now = sys.timing_->microseconds();
+                        if (sys.conf_->log_svc || !local || local->scheduler.ptr_address() != expected
+                            || thread->request_count() || sys.kern_->get_epoc_version() != epocver::epoc93fp2
+                            || now / 15625 != tick) return 0;
+                        const auto frequency = sys.timing_->get_clock_frequency_mhz();
+                        if (frequency != 484) return 0;
+                        cap = std::min<unsigned>(cap, (15624 - now % 15625) * frequency);
+                    }
+                    return sys.timing_->instructions_before_event(cap);
+                }, [](void *opaque, unsigned admitted) {
+                    auto &sys = *static_cast<system_impl *>(opaque);
+                    sys.kern_->crr_thread()->add_ticks(admitted);
+                    sys.timing_->advance_instructions(admitted);
+                }};
+#endif
                 cpu->run(timing_->deterministic()
                     ? std::min<std::uint32_t>(to_run->get_remaining_screenticks(), 4840)
                     : to_run->get_remaining_screenticks());
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+                if (window.repeated) {
+                    if (cpu->get_pc() != window.start_pc || cpu->get_num_instruction_executed() != window.period
+                        || kern_->crr_thread() != to_run) throw std::runtime_error("Changed repeated scheduler slice");
+                    repeated_instructions = window.repeated;
+                }
+#endif
             } else {
                 cpu->step();
 
@@ -856,7 +899,7 @@ namespace eka2l1 {
             }
 
 #if !defined(__EMSCRIPTEN__) || defined(EKA2L1_COOPERATIVE_JS)
-            to_run->add_ticks(cpu->get_num_instruction_executed());
+            to_run->add_ticks(cpu->get_num_instruction_executed() + repeated_instructions);
 #endif
         }
 
@@ -893,7 +936,7 @@ namespace eka2l1 {
                 }
             }
 #else
-            if (to_run) timing_->advance_instructions(cpu->get_num_instruction_executed());
+            if (to_run) timing_->advance_instructions(cpu->get_num_instruction_executed() + repeated_instructions);
             else timing_->advance_to_next_event();
 #endif
         }

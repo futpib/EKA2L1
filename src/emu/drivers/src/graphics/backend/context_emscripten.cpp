@@ -87,6 +87,12 @@ namespace eka2l1::drivers::graphics {
     void gl_context_emscripten::update(const std::uint32_t new_width, const std::uint32_t new_height) {
         m_backbuffer_width = new_width;
         m_backbuffer_height = new_height;
+#if defined(EKA2L1_COOPERATIVE_JS)
+        // Assigning the same size again clears the browser drawing buffer.
+        int width = 0, height = 0;
+        if (emscripten_get_canvas_element_size(canvas_selector_, &width, &height) == EMSCRIPTEN_RESULT_SUCCESS
+            && width == static_cast<int>(new_width) && height == static_cast<int>(new_height)) return;
+#endif
         emscripten_set_canvas_element_size(canvas_selector_, static_cast<int>(new_width), static_cast<int>(new_height));
     }
 

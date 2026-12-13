@@ -19,6 +19,9 @@
 #include <common/types.h>
 #include <cpu/dyncom/arm_dyncom_dec.h>
 #include <common/guest_profile.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_js.h>
+#endif
 #include <cpu/dyncom/arm_dyncom_interpreter.h>
 #include <cpu/dyncom/arm_dyncom_run.h>
 #include <cpu/dyncom/arm_dyncom_thumb.h>
@@ -2651,6 +2654,14 @@ DISPATCH : {
     else
         cpu->Reg[15] &= 0xfffffffc;
 
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    if constexpr (!Watchdog && !Instrumented) {
+        if (eka2l1::arm::semantic_js::dispatch(cpu, num_instrs)) {
+            link = nullptr;
+            goto DISPATCH;
+        }
+    }
+#endif
 #if defined(EKA2L1_COOPERATIVE_JS) && defined(EKA2L1_WORD_INCREMENT_JS)
     if constexpr (!Watchdog && !Instrumented) if (eka2l1::arm::word_increment::enabled) {
         const auto count = eka2l1::arm::word_increment::execute(cpu, num_instrs);

@@ -8,7 +8,13 @@
 static inline float interpolate_product_single(const float *input, const float *coefficients,
     unsigned length, unsigned oversample, float *fraction) {
     v128_t sum = wasm_f32x4_splat(0.0f);
-    for (unsigned i = 0; i < length; ++i) {
+    if (length == 80 && oversample == 16) {
+#pragma clang loop unroll(full)
+        for (unsigned i = 0; i < 80; ++i) {
+            sum = wasm_f32x4_add(sum, wasm_f32x4_mul(wasm_f32x4_splat(input[i]),
+                wasm_v128_load(coefficients + i * 16)));
+        }
+    } else for (unsigned i = 0; i < length; ++i) {
         sum = wasm_f32x4_add(sum, wasm_f32x4_mul(wasm_f32x4_splat(input[i]),
             wasm_v128_load(coefficients)));
         coefficients += oversample;

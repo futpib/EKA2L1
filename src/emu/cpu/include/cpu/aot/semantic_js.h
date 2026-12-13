@@ -6,7 +6,12 @@ struct ARMul_State;
 namespace eka2l1::arm::semantic_js {
     inline constexpr std::uint32_t function_bit = 0x40000000u;
     inline constexpr std::size_t entry_limit = 16;
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    // A complete row conversion can stop at any of its original tails.
+    inline constexpr std::size_t exit_limit = 24;
+#else
     inline constexpr std::size_t exit_limit = 8;
+#endif
     struct source_span {
         std::uint32_t pc;
         const std::uint32_t *words;
@@ -22,6 +27,18 @@ namespace eka2l1::arm::semantic_js {
                  const std::uint32_t *exits = nullptr, std::size_t exit_count = 0, bool thumb = false);
     // Complete-loop helpers can decline without running an ordinary AOT block.
     bool original_fallback(std::uint32_t function);
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+    // The standalone path authenticates the entry as part of its source
+    // spans. An optional dense ARM index selects additional static entries.
+    bool bind(std::uint32_t asid, std::uint32_t pc, const std::uint32_t *words, std::size_t length,
+              std::uint32_t function, const source_span *sources, std::size_t count, executor invoke, bool diagnostics,
+              const std::uint32_t *exits, std::size_t exit_count, bool thumb, const std::uint8_t *starts, std::size_t extent);
+    bool dispatch(ARMul_State *cpu, std::uint32_t &prefix);
+    std::uint32_t cache_epoch();
+    std::uint32_t available(ARMul_State *cpu);
+    std::uint32_t repeat(ARMul_State *cpu, std::uint32_t pc, std::uint32_t period,
+                         std::uint32_t iterations, std::uint32_t scheduler, std::uint32_t tick);
+#endif
     void reset();
     std::uint32_t execute(ARMul_State *cpu, std::uint32_t budget, std::uint32_t function);
     // Exact contiguous callback-free RAM; zero declines before guest effects.

@@ -399,3 +399,7 @@ if (APPLE)
 else()
         target_sources(epocservs PRIVATE src/bluetooth/protocols/mdns_socket.cpp)
 endif()
+
+if(EKA2L1_DIRECT_SEMANTICS)
+    set_source_files_properties(src/window/screen.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
+endif()

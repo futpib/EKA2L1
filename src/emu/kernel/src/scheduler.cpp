@@ -166,6 +166,12 @@ namespace eka2l1::kernel {
         return nullptr;
     }
 
+    bool thread_scheduler::can_continue() {
+        return core_mmu && crr_thread && crr_thread == next_ready_thread()
+            && crr_process && crr_process == crr_thread->owning_process() && crr_process->get_mem_model()
+            && crr_thread->state == thread_state::run && crr_thread->get_access_count() > 1;
+    }
+
     void thread_scheduler::reschedule() {
         kernel::thread *crr_thread = current_thread();
         kernel::thread *next_thread = next_ready_thread();

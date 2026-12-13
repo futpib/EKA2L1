@@ -1,0 +1,207 @@
+// Run after resource-semantic-build.py --wasm --direct. This uses the real
+// interpreter, with a sparse address space and a deterministic timer bound.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const fixture = pathToFileURL(path.resolve(process.argv[2], 'fixture.mjs'));
+const m = await (await import(fixture)).default({print(){}, printErr(){}});
+const base = 0x70000000, quantum = 4840, abi = 'original-thumb-entry-boundary-symbol-v1';
+const w = new Uint32Array(m.HEAPU8.buffer);
+
+function pixelKernels(env){
+    // Exercise the native vector bodies, scalar tails and untouched padding.
+    const p = m._ref_map(0x200000,0x70000,3);
+    const pixels = new Uint16Array(w.buffer,p,65536);
+    const rgba = new Uint32Array(w.buffer,p+0x20000,65537);
+    for(let i=0;i<65536;i++)pixels[i]=i;
+    for(const length of [0,1,7,8,9,31,32,33,65535,65536]){
+        rgba.fill(0xffffffff);
+        env.expand(p,p+0x20000,length);
+        for(let i=0;i<length;i++){
+            const red=i&31,green=(i>>>6)&31,blue=i>>>11;
+            assert.equal(rgba[i],(red<<3)|(green<<11)|(blue<<19));
+        }
+        assert.equal(rgba[length],0xffffffff);
+    }
+    const src=new Uint16Array(w.buffer,env.strip,2048);
+    let blends=0;
+    for(const mask of [0,1,2,0x80000000,0xa1020481,0xffffffff]){
+        for(const mode of [2,4,5]){
+            for(let i=0;i<2048;i++){
+                src[i]=i%11 ? (i*953)&0xffdf : 32;
+                pixels[i]=(i*31+mode*7193)&65535;
+            }
+            const expected=pixels.slice(0,2049);
+            let offset=0;
+            for(let block=0;block<32;block++){
+                if(!(mask&(1<<block)))continue;
+                for(let i=0;i<64;i++){
+                    const index=block*8+(i&7)+(i>>>3)*256;
+                    const left=expected[index],right=src[offset++];
+                    if(right===32)continue;
+                    let result=0;
+                    for(const shift of [0,6,11]){
+                        const x=(left>>>shift)&31,y=(right>>>shift)&31;
+                        result|=(mode===2?(x+y)>>1:mode===4?Math.min(31,x+y):Math.max(0,x-y))<<shift;
+                    }
+                    expected[index]=result;
+                    blends++;
+                }
+            }
+            env.blend(p,mask,mode);
+            assert.deepEqual(pixels.subarray(0,2049),expected);
+        }
+    }
+    return blends;
+}
+
+m._ref_create();
+try {
+    const code = m._ref_map(base,8192,5) >>> 2, data = m._ref_map(0x1000,4096,3);
+    const cpu = m._ref_state();
+    // ADD r0,r0,#1 then B back to the ADD. The exit instruction is BX lr.
+    w.set([0xe2800001,0xeafffffd,0xe12fff1e,0xe7fe46c0],code);
+    w[code+1024] = 0xe1a00000;
+    const words = Array.from(w.subarray(code,code+4));
+    const row = {pc:base, asid:1, words:[words[0]], starts:Uint8Array.of(2,0,0,0),
+        sources:[{pc:base,words},{pc:base+4096,words:[w[code+1024]]}]};
+    let env, hits, action;
+    const bind = (entries=[row]) => {
+        hits = 0;
+        m.semanticFactory = api => {
+            env = api;
+            return {abi,entries:entries.map(item=>({...item,execute(...args){
+                hits++;
+                return action(...args);
+            }}))};
+        };
+        return m._ref_bind(1);
+    };
+    const snapshot = () => JSON.parse(m.UTF8ToString(m._ref_snapshot()));
+    function seed(pc=base){
+        m._ref_irq(0);
+        m._ref_asid(1);
+        m._ref_cpsr(pc&2 ? 0x30 : 0x10);
+        w[(cpu+env.geometry[7])>>>2] = +(!!(pc&2));
+        m._ref_register(0,0);
+        m._ref_register(15,pc);
+        m._ref_clear_code();
+    }
+    const thumb = {pc:base+14,asid:1,thumb:true,words:[0xe7fe],sources:[{pc:base+12,words:[words[3]]}]};
+    const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
+    const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
+    assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);
+    const rejected = [
+        [{...multi,exits}], [{...multi,exits:[base+4,base+4]}], [{...multi,exits:[base+104]}],
+        [{...row,words:[0]}], [{...row,thumb:true}], [{...row,starts:[2,0,0,0]}],
+        [{...row,starts:Uint8Array.of(5,0,0,0)}], [{...row,starts:Uint8Array.of(2,0)}],
+        [{...row,sources:[row.sources[1]]}], [row,row], [row,{...row,starts:undefined}],
+        [{...thumb,words:[0x46c0]}], [{...thumb,exits:[base+8]}], [thumb,thumb]
+    ];
+    for(const invalid of rejected){
+        assert.equal(bind(invalid),-1);
+        assert.match(m.__semanticError,/Invalid static ARM index|registration refused|Invalid semantic exits/);
+        assert.equal(m._guard_run(2,0),0);
+    }
+    assert.equal(bind([row,thumb]),2,m.__semanticError);
+    const blends=pixelKernels(env);
+    assert.equal(env.resolve(cpu,0x1000,4,1),0);
+    assert.equal(env.window(cpu),0);
+    assert.equal(env.repeat(cpu,base,quantum,1,1,2),0);
+    action = (owner,budget,generation,space,lo,hi,epoch) => {
+        assert.equal(owner,cpu);
+        assert.equal(space,1);
+        assert.equal(epoch,m._ref_epoch());
+        assert.equal(env.resolve(cpu,0x1000,4,1),data);
+        assert.equal(env.resolve(cpu,base,4,1),0);
+        return budget;
+    };
+    seed();
+    assert.equal(m._guard_run(2,0),2);
+    assert.equal(m._guard_run(2,0),2);
+    assert.equal(m._eka2l1_semantic_authentications(),1);
+    for(const pos of [0,1,3,1024]){
+        w[code+pos] ^= 1;
+        m._ref_generation();
+        assert.equal(m._guard_run(2,0),0);
+        w[code+pos] ^= 1;
+        m._ref_clear_code();
+        assert.equal(m._guard_run(2,0),2);
+    }
+    for(const change of [()=>m._ref_irq(1),()=>m._ref_asid(3),()=>m._ref_register(15,base+4)]){
+        seed();change();
+        const before=hits;
+        assert.equal(m._guard_run(2,0),0);
+        assert.equal(hits,before);
+    }
+    seed(base+14);
+    assert.equal(m._ref_run(4),4);
+    assert.equal(snapshot().Reg[15],base+14);
+    assert.equal(snapshot().TFlag,1);
+    seed();
+    for(const invalid of [()=>3,()=>-1,()=>{m._ref_register(15,base+4);return 0;}]){
+        action=invalid;
+        assert.equal(m._guard_run(2,0)>>>0,0xffffffff);
+        assert.match(m.UTF8ToString(m._guard_error()),/Invalid semantic original boundary/);
+    }
+
+    // Compare with unmodified execution both across and at the exact end
+    // of a slice. An initial B changes the prefix before the first callback.
+    const cases=[];
+    for(const offset of [0,4])for(const cap of [0,quantum*2-1,quantum*2,quantum*4+1]){
+        for(const extra of [0,1,2,quantum-1,quantum,quantum*2+3]){
+            const limit = Math.max(quantum,Math.floor(cap/quantum)*quantum);
+            const original = Math.min(quantum+extra,limit);
+            const total = Math.ceil(original/quantum)*quantum;
+            m._ref_unbind();
+            seed(base+offset);
+            for(let i=0;i<total;i+=quantum)assert.equal(m._ref_run(quantum),quantum);
+            const expected = snapshot();
+            seed(base+offset);
+            assert.equal(bind(),1,m.__semanticError);
+            action = (owner,budget) => {
+                if(hits!==1)return 0;
+                const available=env.window(owner), prefix=quantum-budget;
+                assert.equal(available,limit===quantum?0:limit-prefix);
+                const count=original-prefix;
+                m._ref_register(0,Math.ceil(count/2));
+                m._ref_register(15,base+(count%2)*4);
+                return count;
+            };
+            assert.equal(m._ref_window(cap,1,2),total);
+            const actual=snapshot();
+            assert.ok(hits);
+            assert.deepEqual(actual.Reg,expected.Reg);
+            assert.equal(actual.Cpsr,expected.Cpsr);
+            cases.push([offset,cap,extra]);
+        }
+    }
+    seed();
+    assert.equal(bind(),1);
+    action = (owner,budget) => {
+        assert.equal(env.repeat(owner,base+4,budget,12,3,4),0);
+        assert.equal(env.repeat(owner,base,budget,12,2,4),0);
+        assert.equal(env.repeat(owner,base,budget,12,3,5),0);
+        assert.equal(env.repeat(owner,base,budget,12,3,4),2);
+        assert.equal(env.repeat(owner,base,budget,12,3,4),0);
+        assert.equal(env.window(owner),0);
+        return budget;
+    };
+    assert.equal(m._ref_window(quantum*3,3,4),quantum*3);
+    // A shortened slice after an SVC can repeat only its original period.
+    // It cannot use the full-slice extension for pure work.
+    seed();
+    action = (owner,budget) => {
+        assert.equal(budget,1016);
+        assert.equal(env.window(owner),0);
+        assert.equal(env.repeat(owner,base,budget+1,12,3,4),0);
+        assert.equal(env.repeat(owner,base,budget,12,3,4),2);
+        return budget;
+    };
+    assert.equal(m._ref_window(1016*3,3,4,1016),1016*3);
+    console.log(JSON.stringify({pass:true,windows:cases.length,rejected:rejected.length,blends}));
+} finally {
+    m._ref_unbind();
+    m._ref_destroy();
+}

@@ -22,6 +22,9 @@
 #include <common/platform.h>
 
 #include <cstdint>
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 #include <limits>
 #include <vector>
 
@@ -296,7 +299,23 @@ namespace eka2l1::drivers {
             const std::size_t pixel_count = dim.x * dim.y;
             swapped_data.resize(pixel_count * bpp_bytes);
             const std::uint8_t *src = reinterpret_cast<const std::uint8_t *>(data);
-            for (std::size_t i = 0; i < pixel_count; i++) {
+            std::size_t i = 0;
+#if defined(__wasm_simd128__)
+            if (bpp_bytes == 4) {
+                const auto swap = [&](std::size_t pos) {
+                    const auto v = wasm_v128_load(src + pos);
+                    wasm_v128_store(swapped_data.data() + pos,
+                        wasm_i8x16_shuffle(v, v, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15));
+                };
+                for (; i + 16 <= pixel_count; i += 16) {
+                    swap(i * 4);
+                    swap(i * 4 + 16);
+                    swap(i * 4 + 32);
+                    swap(i * 4 + 48);
+                }
+            }
+#endif
+            for (; i < pixel_count; i++) {
                 const std::size_t off = i * bpp_bytes;
                 swapped_data[off + 0] = src[off + 2]; // R <- B
                 swapped_data[off + 1] = src[off + 1]; // G <- G
@@ -426,6 +445,26 @@ namespace eka2l1::drivers {
         }
 #endif
     }
+
+#if defined(EKA2L1_COOPERATIVE_JS)
+    bool shared_graphics_driver::blit_to_canvas(drivers::handle h, int width, int height) {
+        auto *bmp = get_bitmap(h);
+        if (!bmp || !bmp->fb || !bmp->tex || binding || bmp->bpp != 32
+            || width <= 0 || height <= 0 || swapchain_size.x != width || swapchain_size.y != height
+            || bmp->tex->get_size().x < width || bmp->tex->get_size().y < height) return false;
+        GLint target = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+        if (target) return false;
+
+        // The cooperative context requests an opaque, single-sample canvas.
+        // Invert the destination to preserve the screen texture's row order.
+        const eka2l1::rect from({ 0, 0 }, { width, height }), to({ 0, height }, { width, -height });
+        bmp->fb->bind(this, framebuffer_bind_read);
+        const bool drawn = bmp->fb->blit(from, to, draw_buffer_bit_color_buffer, filter_option::nearest);
+        bmp->fb->unbind(this);
+        return drawn;
+    }
+#endif
 
     bool shared_graphics_driver::read_bitmap_pixels(drivers::handle h, int width, int height,
         std::uint8_t *rgba_out) {
