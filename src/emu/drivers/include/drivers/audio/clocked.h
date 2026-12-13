@@ -4,6 +4,7 @@
 namespace eka2l1::drivers {
     // Guest-thread clocked device using the ordinary Qt DSP callbacks and Cubeb
     // resampler. Browser reads are a bounded sink, never the guest clock source.
+    inline constexpr std::uint64_t clocked_replay_limit_us = 300000000;
     audio_driver_instance make_clocked_audio_driver(bool retain, bool playback);
     bool clocked_audio_active();
     void pump_clocked_audio(std::uint64_t us);

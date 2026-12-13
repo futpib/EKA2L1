@@ -6,6 +6,7 @@
 #include <kernel/timing.h>
 #include <services/window/window.h>
 #include <drivers/input/common.h>
+#include <drivers/audio/clocked.h>
 #include <drivers/audio/deterministic.h>
 
 #include <algorithm>
@@ -39,9 +40,11 @@ namespace eka2l1 {
             input.key_.state_ = (data & 1) ? drivers::key_state::pressed : drivers::key_state::released;
             winserv->queue_input_from_driver(input);
         });
-        const std::uint64_t replay_limit_us = !common::benchmark::retain_audio && common::performance::enabled
-            ? std::max(std::uint64_t(120000000), common::performance::end_us)
-            : 120000000;
+        constexpr std::uint64_t default_limit_us = 120000000;
+        const bool profiling = !common::benchmark::retain_audio && common::performance::enabled;
+        const std::uint64_t replay_limit_us = profiling
+            ? std::max(default_limit_us, common::performance::end_us)
+            : (drivers::clocked_audio_active() ? drivers::clocked_replay_limit_us : default_limit_us);
         std::string line;
         std::uint64_t previous = 0;
         while (std::getline(input, line)) {
@@ -59,9 +62,11 @@ namespace eka2l1 {
             LOG_ERROR(FRONTEND_CMDLINE, "Benchmark exceeded its virtual-time limit");
             std::_Exit(2);
         });
-        const std::uint64_t limit_us = !common::benchmark::retain_audio && common::performance::enabled
-            ? std::max(std::uint64_t(120000000), common::performance::end_us + 1000000)
-            : 120000000;
+        // Only opt into a longer clocked recording when the replay itself
+        // needs it. Keep the original watchdog for short or empty inputs.
+        const std::uint64_t limit_us = profiling
+            ? std::max(default_limit_us, common::performance::end_us + 1000000)
+            : (previous > default_limit_us ? replay_limit_us : default_limit_us);
         timer->schedule_event(limit_us, limit, 0);
     }
 }

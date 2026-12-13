@@ -108,7 +108,7 @@ namespace eka2l1::drivers {
             std::uint32_t native_sample_rate() override { return rate; }
             void pump(std::uint64_t us) {
                 auto target = us * rate / 1000000;
-                if (target < frames || (retain && us > 120000000))
+                if (target < frames || (retain && us > clocked_replay_limit_us))
                     throw std::runtime_error("Invalid clocked audio time");
                 while (frames < target) {
                     const auto n = static_cast<unsigned>(std::min<std::uint64_t>(quantum, target - frames));
@@ -215,7 +215,7 @@ namespace eka2l1::drivers {
         // Export must never deliver new guest callbacks after the final captured
         // instruction. Pad the unserviced partial 10 ms quantum with silence.
         const auto target = us * rate / 1000000;
-        if (target < active->frames || us > 120000000)
+        if (target < active->frames || us > clocked_replay_limit_us)
             throw std::runtime_error("Invalid audio export time");
         active->pcm.resize(target * 2, 0);
         std::ofstream wav(dir + "/audio.wav", std::ios::binary);
