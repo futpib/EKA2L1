@@ -311,6 +311,20 @@ try {
     }
     action = (owner,budget) => budget;
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
+    for (const bad of [exits,[base],[base+2],[base+540],[base+4104],[base+4,base+4]]) {
+        assert.equal(bind([{...linked,exits:bad}]),-1);
+    }
+    assert.equal(bind([{...linked,exits:[base+8,base+4096]}]),1,m.__semanticError);
+    for (const pc of [base+8,base+4096,base+4]) {
+        seed();
+        action = (owner,budget) => { m._ref_register(15,pc);return budget; };
+        assert.equal(m._guard_run(2,0)>>>0,pc===base+4?0xffffffff:2);
+    }
+    seed();
+    w[code+1024] ^= 1;
+    assert.equal(m._guard_run(2,0),0);
+    w[code+1024] ^= 1;
+    action = (owner,budget) => budget;
     const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
     assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);
     const rejected = [

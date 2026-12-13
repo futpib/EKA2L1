@@ -60,10 +60,11 @@ EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_repeat(ARMul_State *cpu, unsigned 
 }
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind_mapped(unsigned asid, unsigned pc, unsigned bytes,
         const std::uint8_t *sha256, unsigned function, int diagnostics,
-        const eka2l1::arm::semantic_js::mapped_span *extra, unsigned extra_count) {
+        const eka2l1::arm::semantic_js::mapped_span *extra, unsigned extra_count,
+        const unsigned *exits, unsigned exit_count) {
     static_assert(sizeof(eka2l1::arm::semantic_js::mapped_span) == 8);
     return eka2l1::arm::semantic_js::bind_mapped(asid, pc, bytes, sha256, function,
-        execute_semantic, diagnostics != 0, extra, extra_count);
+        execute_semantic, diagnostics != 0, extra, extra_count, exits, exit_count);
 }
 EMSCRIPTEN_KEEPALIVE int eka2l1_semantic_bind(unsigned asid, unsigned pc, const unsigned *words, unsigned count,
         unsigned function, const eka2l1::arm::semantic_js::source_span *sources, unsigned source_count, int diagnostics,
@@ -128,10 +129,14 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                     return result;
                 });
                 else functions.push(row.execute);
+                const exits = row.exits === undefined ? [] : row.exits;
+                if (!Array.isArray(exits) || exits.length > max_exits || exits.some(x => !integer(x) || (x & 3))
+                    || (exits.length && !boundaries)) throw Error('Invalid semantic exits');
+                const exitPointer = exits.length ? put(exits) : 0;
                 if (row.mappedCode !== undefined) {
                     const code = row.mappedCode;
                     if (!direct || !boundaries || row.thumb || row.words !== undefined || row.sources !== undefined
-                        || row.exits !== undefined || row.starts !== undefined || !code || !integer(code.bytes)
+                        || (row.exits !== undefined && !exits.length) || row.starts !== undefined || !code || !integer(code.bytes)
                         || typeof code.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(code.sha256))
                         throw Error('Invalid mapped ARM loop');
                     const extra = code.extra === undefined ? [] : code.extra, spans = [];
@@ -142,7 +147,8 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                     }
                     const digest = Uint8Array.from(code.sha256.match(/../g), pair => parseInt(pair, 16));
                     if (!Module['_eka2l1_semantic_bind_mapped'](row.asid, row.pc, code.bytes,
-                        put(Array.from(new Uint32Array(digest.buffer))), index, diagnostics, spans.length ? put(spans) : 0, extra.length))
+                        put(Array.from(new Uint32Array(digest.buffer))), index, diagnostics, spans.length ? put(spans) : 0, extra.length,
+                        exitPointer, exits.length))
                         throw Error('Mapped ARM registration refused');
                     continue;
                 }
@@ -153,10 +159,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
                         throw Error('Invalid semantic source span');
                     spans.push(source.pc, put(source.words), source.words.length);
                 }
-                const exits = row.exits === undefined ? [] : row.exits;
-                if (!Array.isArray(exits) || exits.length > max_exits || exits.some(x => !integer(x) || (x & 3))
-                    || (exits.length && !boundaries)) throw Error('Invalid semantic exits');
-                const sources = put(spans), exitPointer = exits.length ? put(exits) : 0;
+                const sources = put(spans);
                 if (direct) {
                     let pointer = 0, extent = 0;
                     if (row.starts !== undefined) {

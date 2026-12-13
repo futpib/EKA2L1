@@ -262,8 +262,10 @@ namespace eka2l1::arm::semantic_js {
         entries[i] = static_cast<std::uint8_t>(function + 1);
     }
     bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::uint32_t bytes, const std::uint8_t *sha256,
-            std::uint32_t function, executor invoke, bool diagnostics, const mapped_span *extra, std::size_t extra_count) {
+            std::uint32_t function, executor invoke, bool diagnostics, const mapped_span *extra, std::size_t extra_count,
+            const std::uint32_t *exits, std::size_t exit_count) {
         if (!sha256 || extra_count > 31 || (extra_count && !extra)
+            || exit_count > exit_limit || (exit_count && !exits)
             || function != records.size() || indexed_function(asid, pc) != function_bit
             || !can_install(asid, pc, function, invoke, false)) return false;
         record item{asid, pc, function, {}, invoke, diagnostics, true, false, {}, 0};
@@ -274,6 +276,16 @@ namespace eka2l1::arm::semantic_js {
                 if (std::uint64_t(span.pc) + span.bytes > prior.pc && std::uint64_t(prior.pc) + prior.bytes > span.pc) return false;
             }
             item.mapped.push_back(span);
+        }
+        // A mapped routine can retire at a fixed continuation only when
+        // that instruction is part of the same live authentication.
+        for (std::size_t i = 0; i < exit_count; ++i) {
+            const auto exit = exits[i];
+            if ((exit & 3u) || exit == pc || item.has_exit(exit)
+                || std::none_of(item.mapped.begin(), item.mapped.end(), [exit](const auto &span) {
+                    return exit >= span.pc && exit - span.pc < span.bytes;
+                })) return false;
+            item.exits[item.exit_count++] = exit;
         }
         std::copy_n(sha256, item.sha256.size(), item.sha256.begin());
         protected_spans_dirty = true;

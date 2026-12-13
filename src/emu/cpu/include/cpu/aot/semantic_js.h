@@ -43,7 +43,8 @@ namespace eka2l1::arm::semantic_js {
     };
     bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::uint32_t bytes, const std::uint8_t *sha256,
                      std::uint32_t function, executor invoke, bool diagnostics,
-                     const mapped_span *extra, std::size_t extra_count);
+                     const mapped_span *extra, std::size_t extra_count,
+                     const std::uint32_t *exits, std::size_t exit_count);
     bool dispatch(ARMul_State *cpu, std::uint32_t &prefix);
     std::uint32_t cache_epoch();
     std::uint32_t available(ARMul_State *cpu);
