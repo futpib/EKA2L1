@@ -5,11 +5,14 @@
 struct ARMul_State;
 namespace eka2l1::arm::semantic_js {
     inline constexpr std::uint32_t function_bit = 0x40000000u;
-    inline constexpr std::size_t entry_limit = 16;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+    // Allow the standalone registry to cover both phone services and
+    // application code. Counted registries keep their original bound.
+    inline constexpr std::size_t entry_limit = 24;
     // A complete row conversion can stop at any of its original tails.
     inline constexpr std::size_t exit_limit = 24;
 #else
+    inline constexpr std::size_t entry_limit = 16;
     inline constexpr std::size_t exit_limit = 8;
 #endif
     struct source_span {

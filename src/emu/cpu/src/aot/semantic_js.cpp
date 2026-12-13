@@ -61,6 +61,7 @@ namespace eka2l1::arm::semantic_js {
     };
     static program_index program;
     static std::array<std::uint8_t, 64> entries{};
+    static_assert(entry_limit < entries.size(), "Linear probing needs a free slot");
     static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
     std::uint32_t cache_epoch() { return epoch; }
 

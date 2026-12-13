@@ -101,6 +101,27 @@ try {
         m._ref_clear_code();
     }
     const thumb = {pc:base+14,asid:1,thumb:true,words:[0xe7fe],sources:[{pc:base+12,words:[words[3]]}]};
+    // All the records collide in the dispatch table. Reach the last one
+    // through its own address space, then miss at the end of the chain.
+    const services = Array.from({length:25},(_,i)=>({...row,starts:undefined,asid:i+1}));
+    assert.equal(bind(services.slice(0,24)),24,m.__semanticError);
+    action = (owner,budget,generation,space) => {
+        assert.equal(space,24);
+        return budget;
+    };
+    seed();
+    m._ref_asid(24);
+    assert.equal(m._ref_run(2),2);
+    assert.equal(hits,1);
+    assert.equal(snapshot().Reg[0],0);
+    m._ref_asid(25);
+    assert.equal(m._ref_run(2),2);
+    assert.equal(hits,1);
+    assert.equal(snapshot().Reg[0],1);
+    assert.equal(bind(services),-1);
+    assert.match(m.__semanticError,/Invalid semantic factory/);
+    seed();
+    assert.equal(m._guard_run(2,0),0);
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
     const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
     assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);
