@@ -8,9 +8,12 @@ export function createAudioMixFactory(entries){
   const stats=diagnostics?{calls:0,samples:0,instructions:0,pages:0}:null;
   return {abi:'original-resource-symbol-v1',stats,entries:entries.map(row=>{
    const pages=new Uint32Array(256),reads=new Uint32Array(256),writes=new Uint32Array(256);
-   let buffer,owner,gen,space,low,high;
+   let buffer,owner,gen,space,low,high,signed,words,halves;
    function execute(cpu,budget,generation,asid,mappingLow,mappingHigh){
-    const bytes=heap(),words=new Uint32Array(bytes.buffer),halves=new Uint16Array(bytes.buffer);
+    const bytes=heap();
+    if(!words||words.buffer!==bytes.buffer){
+     signed=new Int8Array(bytes.buffer);halves=new Int16Array(bytes.buffer);words=new Uint32Array(bytes.buffer);
+    }
     if(!Number.isInteger(cpu)||cpu<=0||(cpu&3)||cpu+size>bytes.byteLength||!Number.isInteger(budget)||budget<21||budget>0xffffffff)return 0;
     const ri=(cpu+reg)>>>2;if(words[ri+15]!==row.pc||words[(cpu+t)>>>2])return 0;
     if(buffer!==bytes.buffer||owner!==cpu||gen!==generation||space!==asid||low!==mappingLow||high!==mappingHigh){
@@ -46,8 +49,20 @@ export function createAudioMixFactory(entries){
         &&!same(input,len,position,4)&&!same(output,outLength,position,4)
         &&!same(phase,4,position,4)&&!same(phase,4,output,outLength)&&!same(input,len,output,outLength)){
         const start=input-(fraction>>>16),p=output>>>1;
-        for(;samples<max;samples++){
-         const mixed=(Math.imul(volume,bytes[start+(fraction>>>16)]<<24>>24)+(halves[p+samples]<<16>>16))|0;
+        // With a full budget the clamp branch alone determines the
+        // cost. The maximum input phase was bounded before admission.
+        if(23*max<=budget&&volume<=0xffff){
+         count=23*max;
+         for(;samples<max;samples++){
+          value=volume*signed[start+(fraction>>>16)]+halves[p+samples];
+          if(value>32767){value=32767;count-=2;}
+          else if(value< -32768)value=-32768;
+          halves[p+samples]=value;
+          fraction+=step;
+         }
+         fraction>>>=0;
+        }else for(;samples<max;samples++){
+         const mixed=(Math.imul(volume,signed[start+(fraction>>>16)])+halves[p+samples])|0;
          const cost=mixed>32767?21:23;
          if(count+cost>budget)break;
          value=mixed>32767?32767:mixed< -32768?-32768:mixed;
@@ -62,7 +77,7 @@ export function createAudioMixFactory(entries){
      const next=(index+1)>>>0;if(next>=limit)break;
      const src=pointer((source+(fraction>>>16))>>>0,false),dst=pointer(dest,true),old=pointer(dest,false),step=pointer(object+0x50,false),pos=pointer(object+0x4c,true);
      if(!src||!dst||old!==dst||!step||!pos)break;
-     const mixed=(Math.imul(volume,(bytes[src]<<24)>>24)+((halves[dst>>>1]<<16)>>16))|0;
+     const mixed=(Math.imul(volume,signed[src])+halves[dst>>>1])|0;
      const cost=mixed>32767?21:23;if(count+cost>budget)break;
      value=mixed>32767?32767:mixed< -32768?-32768:mixed;
      fraction=(fraction+words[step>>>2])>>>0;halves[dst>>>1]=value;words[pos>>>2]=fraction;
