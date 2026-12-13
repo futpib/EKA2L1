@@ -24,6 +24,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void expand_555(const unsigned short *from, unsi
         *to = ((x & 31) << 3) | ((x & 0x7c0) << 5) | ((x & 0xf800) << 8);
     }
 }
+// Convert complete rows within an already admitted pair of rectangles.
+extern "C" EMSCRIPTEN_KEEPALIVE void expand_555_rows(const unsigned short *from, unsigned *to,
+    unsigned width, unsigned height, unsigned stride_in, unsigned stride_out) {
+    for (unsigned i = 0; i < height; ++i)
+        expand_555(from + i * stride_in, to + i * stride_out, width);
+}
 // Packed strips contain eight rows of eight-pixel blocks. 0x20 is not
 // representable in the five-bit source channels so it denotes a skipped pixel.
 alignas(16) static unsigned short input_strip[256 * 8];

@@ -24,6 +24,18 @@ function pixelKernels(env){
         }
         assert.equal(rgba[length],0xffffffff);
     }
+    for(const [width,rows,input,output] of [[1,1,1,2],[7,3,11,9],[16,4,18,18],[47,25,49,77],[240,250,256,244]]){
+        rgba.fill(0xffffffff);
+        env.expandRows(p,p+0x20000,width,rows,input,output);
+        for(let y=0;y<rows;y++){
+            for(let x=0;x<output;x++){
+                const i=y*input+x;
+                const value=((i&31)<<3)|(((i>>>6)&31)<<11)|((i>>>11)<<19);
+                assert.equal(rgba[y*output+x],x<width?value:0xffffffff);
+            }
+        }
+        assert.equal(rgba[rows*output],0xffffffff);
+    }
     const src=new Uint16Array(w.buffer,env.strip,2048);
     let blends=0;
     for(const mask of [0,1,2,0x80000000,0xa1020481,0xffffffff]){

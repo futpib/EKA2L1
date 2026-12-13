@@ -78,7 +78,8 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
             heap: () => HEAPU8, resolve: Module['_eka2l1_semantic_resolve']};
         if (direct) Object.assign(environment, {
             continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
-            expand: Module['_expand_555'], strip: Module['_get_blend_strip'](), blend: Module['_mix555']
+            expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
+            strip: Module['_get_blend_strip'](), blend: Module['_mix555']
         });
         const product = factory(environment);
         const thumbEntries = product?.abi === 'original-thumb-entry-boundary-symbol-v1';
