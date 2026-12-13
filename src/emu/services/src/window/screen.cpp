@@ -29,6 +29,9 @@
 #include <config/app_settings.h>
 #include <config/config.h>
 #include <drivers/itc.h>
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <drivers/graphics/backend/graphics_driver_shared.h>
+#endif
 
 #include <kernel/kernel.h>
 #include <kernel/timing.h>
@@ -311,6 +314,30 @@ namespace eka2l1::epoc {
         if (!screen_texture) {
             set_screen_mode(nullptr, driver, crr_mode);
         }
+
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        // Respect DSA ownership and overlapping windows. A partial region,
+        // rotation or scaling still requires the regular clipped draw.
+        if (bits_per_pixel == 32 && framebuffer_pitch == tight_screen_pitch && !sync_screen_buffer
+            && display_scale_factor == 1.0f && !is_framebuffer_upside_down() && symbian_rects && rect_count == 1) {
+            auto area = symbian_rects[0];
+            area.transform_from_symbian_rectangle();
+            const auto covers = [&](const eka2l1::rect &r) {
+                return !r.top.x && !r.top.y && r.size == screen_size;
+            };
+            bool full = covers(area);
+            if (full && active_dsa_count_ > 0) {
+                window_dsa_region_walker walker;
+                root->walk_tree(&walker, epoc::window_tree_walk_style::bonjour_children);
+                full = walker.region_.rects_.size() == 1 && covers(walker.region_.rects_.front());
+            }
+            auto *web = static_cast<drivers::shared_graphics_driver *>(driver);
+            if (full && web->upload_panel(screen_texture, screen_size.x, screen_size.y, data_ptr)) {
+                fire_screen_redraw_callbacks(true);
+                return;
+            }
+        }
+#endif
 
         eka2l1::drivers::filter_option filter = (kern->get_config()->nearest_neighbor_filtering ? eka2l1::drivers::filter_option::nearest : eka2l1::drivers::filter_option::linear);
         drivers::graphics_command_builder builder;

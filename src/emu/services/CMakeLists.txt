@@ -401,5 +401,7 @@ else()
 endif()
 
 if(EKA2L1_DIRECT_SEMANTICS)
-    set_source_files_properties(src/window/screen.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
+    set_source_files_properties(src/window/screen.cpp PROPERTIES
+        COMPILE_OPTIONS -msimd128
+        INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src/external/glm")
 endif()

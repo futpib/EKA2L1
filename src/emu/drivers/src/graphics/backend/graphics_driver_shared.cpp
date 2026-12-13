@@ -36,6 +36,81 @@
 #include <glad/glad.h>
 #endif
 
+#if defined(__wasm_simd128__) && defined(EKA2L1_COOPERATIVE_JS)
+#include <drivers/graphics/backend/ogl/fb_ogl.h>
+#include <emscripten/emscripten.h>
+
+// Hosts can create the WebGL context before handing it to the emulator.
+// An alpha or multisampled default framebuffer needs the regular draw.
+EM_JS(int, can_blit_canvas, (), {
+    const attrs = GLctx.getContextAttributes();
+    return !!attrs && !attrs.alpha && !attrs.antialias;
+});
+
+// Transfer a complete BGRA guest panel into the existing screen FBO. Keep
+// the alpha byte for readback and use exact integer texel coordinates.
+EM_JS(int, upload_bgra, (unsigned fbo, int width, int height, const void *data), {
+    const gl = GLctx;
+    const target = GL.framebuffers[fbo];
+    // Avoid changing state that belongs to the window compositor. In an
+    // unusual context the regular bitmap pipeline owns the transfer.
+    if (!target || gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) || gl.getParameter(gl.VERTEX_ARRAY_BINDING)
+        || gl.getParameter(gl.ACTIVE_TEXTURE) !== gl.TEXTURE0 || gl.getParameter(gl.UNPACK_ROW_LENGTH)
+        || gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING) || gl.getParameter(gl.UNPACK_SKIP_ROWS)
+        || gl.getParameter(gl.UNPACK_SKIP_PIXELS) || (width * 4) % gl.getParameter(gl.UNPACK_ALIGNMENT)
+        || gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL) || gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
+        || gl.getParameter(gl.SAMPLER_BINDING) || gl.isEnabled(gl.SCISSOR_TEST)
+        || gl.isEnabled(gl.BLEND) || gl.isEnabled(gl.CULL_FACE) || gl.isEnabled(gl.DEPTH_TEST)
+        || gl.isEnabled(gl.STENCIL_TEST) || gl.isEnabled(gl.RASTERIZER_DISCARD)) return 0;
+    const mask = gl.getParameter(gl.COLOR_WRITEMASK);
+    if (!mask[0] || !mask[1] || !mask[2] || !mask[3]) return 0;
+    let panel = Module['panelTransfer'];
+    if (!panel || panel.gl !== gl || !gl.isProgram(panel.program)) {
+        const program = gl.createProgram();
+        if (!program) return 0;
+        for (const [kind, body] of [
+            [gl.VERTEX_SHADER, 'void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);'
+                + 'gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }'],
+            [gl.FRAGMENT_SHADER, 'precision highp float; uniform highp sampler2D panel; out vec4 color;'
+                + 'void main() { color = texelFetch(panel, ivec2(gl_FragCoord.xy), 0).bgra; }']
+        ]) {
+            const shader = gl.createShader(kind);
+            if (!shader) { gl.deleteProgram(program); return 0; }
+            gl.shaderSource(shader, '#version 300 es' + String.fromCharCode(10) + body);
+            gl.compileShader(shader);
+            gl.attachShader(program, shader);
+            gl.deleteShader(shader);
+        }
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); return 0; }
+        const texture = gl.createTexture();
+        if (!texture) { gl.deleteProgram(program); return 0; }
+        panel = Module['panelTransfer'] = {gl, program, texture, width: 0, height: 0};
+    }
+    const viewport = gl.getParameter(gl.VIEWPORT);
+    const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    const oldTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    gl.bindTexture(gl.TEXTURE_2D, panel.texture);
+    if (panel.width !== width || panel.height !== height) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        panel.width = width;
+        panel.height = height;
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, HEAPU8, data);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(panel.program);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.useProgram(oldProgram);
+    gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, oldTexture);
+    return 1;
+});
+#endif
+
 namespace eka2l1::drivers {
     static void translate_bpp_to_format(const int bpp, texture_format &internal_format, texture_format &format,
         texture_data_type &data_type, const bool stricted) {
@@ -447,6 +522,16 @@ namespace eka2l1::drivers {
     }
 
 #if defined(EKA2L1_COOPERATIVE_JS)
+#if defined(__wasm_simd128__)
+    bool shared_graphics_driver::upload_panel(drivers::handle h, int width, int height, const void *pixels) {
+        auto *bmp = get_bitmap(h);
+        if (binding || !bmp || !bmp->fb || !bmp->tex || bmp->bpp != 32 || !pixels
+            || width <= 0 || height <= 0 || bmp->tex->get_size().x < width || bmp->tex->get_size().y < height)
+            return false;
+        const auto *fb = static_cast<ogl_framebuffer *>(bmp->fb.get());
+        return upload_bgra(fb->get_fbo(), width, height, pixels);
+    }
+#endif
     bool shared_graphics_driver::blit_to_canvas(drivers::handle h, int width, int height) {
         auto *bmp = get_bitmap(h);
         if (!bmp || !bmp->fb || !bmp->tex || binding || bmp->bpp != 32
@@ -455,6 +540,9 @@ namespace eka2l1::drivers {
         GLint target = 0;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
         if (target) return false;
+#if defined(__wasm_simd128__)
+        if (!can_blit_canvas()) return false;
+#endif
 
         // The cooperative context requests an opaque, single-sample canvas.
         // Invert the destination to preserve the screen texture's row order.

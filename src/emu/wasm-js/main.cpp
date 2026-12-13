@@ -608,7 +608,10 @@ EMSCRIPTEN_KEEPALIVE int eka2l1_js_launch(std::uint32_t uid) {
                     builder.set_texture_filter(screen->screen_texture, false, drivers::filter_option::linear);
                     eka2l1::rect destination; destination.size = size;
                     eka2l1::rect source = destination; source.size *= screen->display_scale_factor;
+                    // Leave the opaque clear alpha intact on a host-supplied canvas.
+                    builder.set_color_mask(0x7);
                     builder.draw_bitmap(screen->screen_texture, 0, destination, source, {0, 0}, 0.0f, 0);
+                    builder.set_color_mask(0xf);
                     builder.load_backup_state();
                 };
 #if defined(EKA2L1_DIRECT_SEMANTICS)

@@ -122,6 +122,7 @@ namespace eka2l1::drivers {
 
 #if defined(EKA2L1_COOPERATIVE_JS)
         // Synchronous WebGL2 only. Decline when the normal scaled draw is needed.
+        bool upload_panel(drivers::handle h, int width, int height, const void *pixels);
         bool blit_to_canvas(drivers::handle h, int width, int height);
 #endif
 
