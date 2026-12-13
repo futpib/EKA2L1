@@ -31,10 +31,6 @@
 
 
 namespace eka2l1 {
-    namespace drivers {
-        class audio_driver;
-    }
-
     class window_server;
     class kernel_system;
 }
@@ -59,6 +55,8 @@ namespace eka2l1::dispatch {
         bool legacy_display_;
         std::optional<eka2l1::rect> crop_region_;
         drivers::video_player_instance video_player_;
+        static constexpr std::uint32_t default_volume = 10;
+        std::uint32_t fallback_volume_ = default_volume;
 
         common::identity_container<epoc_video_posting_target> postings_;
 
@@ -79,7 +77,7 @@ namespace eka2l1::dispatch {
         void detach_target(epoc_video_posting_target &target);
 
     public:
-        explicit epoc_video_player(kernel_system *kern, drivers::graphics_driver *grdrv, drivers::audio_driver *auddrv, bool legacy_display = true);
+        explicit epoc_video_player(kernel_system *kern, drivers::video_player_instance player, bool legacy_display = true);
         ~epoc_video_player();
 
         std::int32_t register_window(kernel_system *kern, window_server *serv, const std::uint32_t wss_handle, const std::uint32_t win_handle);
@@ -97,7 +95,7 @@ namespace eka2l1::dispatch {
 
         void set_rotation(const int rotation);
 
-        void play(const std::uint64_t *range);
+        bool play(const std::uint64_t *range);
         void close();
         void stop();
 

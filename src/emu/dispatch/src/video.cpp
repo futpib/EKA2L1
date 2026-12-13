@@ -21,12 +21,14 @@
 #include <common/cvt.h>
 #include <dispatch/video.h>
 #include <dispatch/dispatcher.h>
-#include <drivers/graphics/graphics.h>
 #include <kernel/kernel.h>
 #include <services/window/window.h>
 #include <services/window/classes/winuser.h>
 #include <system/epoc.h>
 #include <utils/err.h>
+
+#include <algorithm>
+#include <utility>
 
 namespace eka2l1::dispatch {
     bool posting_target_free_check_func(epoc_video_posting_target &data) {
@@ -37,15 +39,19 @@ namespace eka2l1::dispatch {
         data.target_window_ = nullptr;
     }
 
-    epoc_video_player::epoc_video_player(kernel_system *kern, drivers::graphics_driver *, drivers::audio_driver *auddrv, bool legacy_display)
+    epoc_video_player::epoc_video_player(kernel_system *kern, drivers::video_player_instance player, bool legacy_display)
         : surface_(std::make_shared<epoc::window_surface>())
         , legacy_display_(legacy_display)
-        , video_player_(nullptr)
+        , video_player_(std::move(player))
         , custom_stream_(nullptr)
         , rotation_(ROTATION_TYPE_NONE)
         , kern_(kern)
         , postings_(posting_target_free_check_func, posting_target_free_func) {
-        video_player_ = drivers::new_best_video_player(auddrv);
+        // N-Gage configures the volume during startup even without a movie.
+        // Keep those controls usable on builds without a video decoder.
+        if (!video_player_) {
+            return;
+        }
         video_player_->set_image_frame_available_callback([](void *userdata, const std::uint8_t *data, const std::size_t data_size) {
             epoc_video_player *self = reinterpret_cast<epoc_video_player*>(userdata);
             if (self) {
@@ -202,18 +208,25 @@ namespace eka2l1::dispatch {
     }
 
     std::uint32_t epoc_video_player::max_volume() const {
-        return video_player_->max_volume();
+        return video_player_ ? video_player_->max_volume() : default_volume;
     }
 
     std::uint32_t epoc_video_player::current_volume() const {
-        return video_player_->volume();
+        return video_player_ ? video_player_->volume() : fallback_volume_;
     }
 
     bool epoc_video_player::set_volume(const std::uint32_t vol) {
-        return video_player_->set_volume(vol);
+        if (video_player_) {
+            return video_player_->set_volume(vol);
+        }
+        fallback_volume_ = std::min(vol, default_volume);
+        return true;
     }
 
-    void epoc_video_player::play(const std::uint64_t *range) {
+    bool epoc_video_player::play(const std::uint64_t *range) {
+        if (!video_player_) {
+            return false;
+        }
         if (!surface_) {
             surface_ = std::make_shared<epoc::window_surface>();
         }
@@ -232,10 +245,13 @@ namespace eka2l1::dispatch {
             }
         }
         video_player_->play(range);
+        return true;
     }
 
     void epoc_video_player::close() {
-        video_player_->close();
+        if (video_player_) {
+            video_player_->close();
+        }
         for (auto &posting : postings_) {
             detach_target(posting);
         }
@@ -245,18 +261,20 @@ namespace eka2l1::dispatch {
     }
 
     void epoc_video_player::stop() {
-        video_player_->stop();
+        if (video_player_) {
+            video_player_->stop();
+        }
         if (surface_) {
             surface_->set_streaming(false);
         }
     }
 
     bool epoc_video_player::open_file(const std::u16string &real_path) {
-        return video_player_->open_file(common::ucs2_to_utf8(real_path));
+        return video_player_ && video_player_->open_file(common::ucs2_to_utf8(real_path));
     }
 
     bool epoc_video_player::open_with_custom_stream(std::unique_ptr<common::ro_stream> &stream) {
-        if (video_player_->open_custom_io(*stream)) {
+        if (video_player_ && video_player_->open_custom_io(*stream)) {
             custom_stream_ = std::move(stream);
             return true;
         }
@@ -276,7 +294,9 @@ namespace eka2l1::dispatch {
     }
 
     void epoc_video_player::post_new_image(const std::uint8_t *buffer_data, const std::size_t buffer_size) {
-        surface_->publish_pixels(buffer_data, buffer_size, video_player_->get_video_size());
+        if (video_player_ && surface_) {
+            surface_->publish_pixels(buffer_data, buffer_size, video_player_->get_video_size());
+        }
     }
 
     std::uint64_t epoc_video_player::position() const {
@@ -315,10 +335,8 @@ namespace eka2l1::dispatch {
     
     BRIDGE_FUNC_DISPATCHER(eka2l1::ptr<void>, evideo_player_inst) {
         dispatch::dispatcher *dispatcher = sys->get_dispatcher();
-        drivers::graphics_driver *grdrv = sys->get_graphics_driver();
-        drivers::audio_driver *auddrv = sys->get_audio_driver();
-
-        std::unique_ptr<epoc_video_player> player = std::make_unique<epoc_video_player>(sys->get_kernel_system(), grdrv, auddrv);
+        auto player = std::make_unique<epoc_video_player>(sys->get_kernel_system(),
+            drivers::new_best_video_player(sys->get_audio_driver()));
         return dispatcher->video_player_container_.add_object(player);
     }
 
@@ -326,8 +344,8 @@ namespace eka2l1::dispatch {
         if (version != 1 && version != 2) {
             return eka2l1::ptr<void>(0);
         }
-        auto player = std::make_unique<epoc_video_player>(sys->get_kernel_system(), sys->get_graphics_driver(),
-            sys->get_audio_driver(), version == 1);
+        auto player = std::make_unique<epoc_video_player>(sys->get_kernel_system(),
+            drivers::new_best_video_player(sys->get_audio_driver()), version == 1);
         return sys->get_dispatcher()->video_player_container_.add_object(player);
     }
 
@@ -527,9 +545,7 @@ namespace eka2l1::dispatch {
         kern->unlock();
         player->stop();
         kern->lock();
-        player->play(range);
-
-        return epoc::error_none;
+        return player->play(range) ? epoc::error_none : epoc::error_not_supported;
     }
     
     BRIDGE_FUNC_DISPATCHER(std::int32_t, evideo_player_set_done_notify, const std::uint32_t handle, eka2l1::ptr<epoc::request_status> sts) {
