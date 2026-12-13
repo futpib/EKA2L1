@@ -33,13 +33,98 @@ export function originalDivision(dividend, divisor, signedPositive, previousR3, 
     return slots;
 }
 
+// Optional, immutable part of the index, generated with the same decoder
+// when packaging a known archive. A stream may share a decoded size with
+// another stream. The interval value narrows the search. It never replaces
+// the full checks in admit().
+const symbolGroupSize = 96;
+const groupKey = (count, value) => count * 0x20000 + value;
+
+function restoreArithmeticIndex(encoded) {
+    if (!encoded || !Uint8Array.fromBase64) return;
+    const bytes = Uint8Array.fromBase64(encoded);
+    const streams = new Map(), words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+    let cursor = 0, previous, lastTotal, lastCount;
+    function take(n) {
+        const start = cursor * 4;
+        cursor += Math.ceil(n / 4);
+        if (cursor > words.length) throw Error('Incomplete arithmetic index');
+        return bytes.subarray(start, start + n);
+    }
+    const positions = take(0x4004).toBase64();
+    function snapshot(raw) {
+        return {raw, model: raw.subarray(0, 2520), ranks: raw.subarray(2520, 3776), symbols: raw.subarray(3776)};
+    }
+    // The initial frequencies and both directions of the permutation are
+    // shared across a run of groups. Replay the promoted rank in bits 22-30
+    // to reconstruct each successor, then retain only the character and
+    // distance. No emulated CPU or LZ output is involved in this step.
+    function advance(before, codes) {
+        const raw = before.raw.slice(), model = new Uint32Array(raw.buffer);
+        const ranks = 630, symbols = ranks + 314;
+        for (let i = 0; i < codes.length; i++) {
+            const code = codes[i], rank = code >>> 22, ch = code & 511;
+            const from = model[ranks + ch], other = model[symbols + rank - 1];
+            if (!rank || rank > from || from > 314 || ch > 313 || other > 313
+                || model[symbols + from - 1] !== ch) throw Error('Invalid arithmetic rank');
+            model[symbols + from - 1] = other;
+            model[symbols + rank - 1] = ch;
+            model[ranks + ch] = rank;
+            model[ranks + other] = from;
+            model[rank]++;
+            codes[i] = code & 0x3fffff;
+        }
+        for (let i = 314, sum = 0; i > 0; --i) model[314 + i] = sum += model[i];
+        return snapshot(raw);
+    }
+    while (cursor < words.length) {
+        const total = words[cursor++], count = words[cursor++];
+        const low = words[cursor++], high = words[cursor++], value = words[cursor++];
+        const mask = words[cursor++], byte = words[cursor++], length = words[cursor++];
+        const written = words[cursor++], n = words[cursor++];
+        const after = {cost: words[cursor++], low: words[cursor++], high: words[cursor++], value: words[cursor++],
+            mask: words[cursor++], byte: words[cursor++], model: words[cursor++] | 0, r1: words[cursor++] | 0, ip: words[cursor++]};
+        const first = words[cursor++];
+        if (!n || n > symbolGroupSize || count >= written || written >= total || !after.cost
+            || (!first && (total !== lastTotal || count !== lastCount))) throw Error('Invalid arithmetic group');
+        const codes = words.subarray(cursor, cursor + n);
+        cursor += n;
+        const data = take(length).toBase64();
+        const before = first ? snapshot(take(5032)) : previous;
+        const next = advance(before, codes);
+        previous = next;
+        lastTotal = total;
+        lastCount = written;
+        let stream = streams.get(total);
+        if (!stream) {
+            stream = {positions, groups: new Map(), end: total};
+            streams.set(total, stream);
+        }
+        stream.groups.set(groupKey(count, value), {low, high, value, mask, byte, length, written, after, codes, data, before, next});
+    }
+    if (cursor * 4 !== bytes.length) throw Error('Incomplete arithmetic index');
+    return streams;
+}
+
+function arithmeticViews(view) {
+    const part = (start, end) => new Uint8Array(view.buffer, view.byteOffset + start, end - start);
+    const model = part(0x84, 0xa5c), positions = part(0xa5c, 0x4a60);
+    // The rank-to-character table is one-based. Do not compare or
+    // write the unused word at 0x4f48, which can vary across allocations.
+    const ranks = part(0x4a60, 0x4f48), symbols = part(0x4f4c, 0x5434);
+    function snapshot() {
+        return {model: model.slice(), ranks: ranks.slice(), symbols: symbols.slice()};
+    }
+    return {model, ranks, symbols, positions, snapshot};
+}
+
 // A later level can contain another copy of an earlier resource. Memoize
 // groups of complete arithmetic decisions per emulator. Each lookup still
 // checks the live interval, bit buffer, full model and every input byte.
 // The output and LZ history do not enter this cache.
-function createArithmeticIndex(maximum, stats) {
+function createArithmeticIndex(maximum, stats, encoded) {
     if (!Uint8Array.prototype.toBase64) return;
-    const streams = new Map();
+    const streams = new Map(), prepared = restoreArithmeticIndex(encoded);
     let used = 0;
     function charge(stream, bytes) {
         stream.size += bytes;
@@ -51,13 +136,11 @@ function createArithmeticIndex(maximum, stats) {
         }
     }
     return function bind(view, input) {
-        const part = (start, end) => new Uint8Array(view.buffer, view.byteOffset + start, end - start);
-        const model = part(0x84, 0xa5c), positions = part(0xa5c, 0x4a60);
-        // The rank-to-character table is one-based. Do not compare or
-        // write the unused word at 0x4f48, which can vary across allocations.
-        const ranks = part(0x4a60, 0x4f48), symbols = part(0x4f4c, 0x5434);
+        const {model, ranks, symbols, positions, snapshot} = arithmeticViews(view);
         function select(total, count) {
             if (total < 2048 || total > 0x100000) return;
+            const fixed = prepared?.get(total);
+            if (fixed) return fixed.positions === positions.toBase64() ? fixed : undefined;
             let stream = streams.get(total);
             if (!stream) {
                 if (count > 1024) return;
@@ -71,21 +154,19 @@ function createArithmeticIndex(maximum, stats) {
             }
             return stream;
         }
-        function snapshot() {
-            return {model: model.slice(), ranks: ranks.slice(), symbols: symbols.slice()};
-        }
         function save(stream, group, codes, length, end, written, after) {
             if (length < 10 || !streams.has(stream.total)) return;
             const n = end - group.cursor, start = group.cursor - input.base;
             if (start < 0 || n < 0 || start + n > input.bytes.length) return;
             group.codes = codes.slice(0, length);
-            group.data = input.bytes.subarray(start, start + n).toBase64();
+            const bytes = input.bytes.subarray(start, start + n);
+            group.data = bytes.toBase64();
             group.length = n;
             group.next = snapshot();
             group.after = after;
             group.written = written;
-            stream.groups.set(group.count, group);
             stream.end = written;
+            stream.groups.set(groupKey(group.count, group.value), group);
             // Adjacent groups share a model. Budget 5 KiB per snapshot,
             // plus the encoded input, packed symbols and record overhead.
             charge(stream, (group.first ? 10240 : 5120) + 1024 + group.data.length * 2 + group.codes.byteLength);
@@ -120,7 +201,7 @@ export function createOriginalSymbolStep(options) {
     return createSymbolStep(options, null);
 }
 
-function createSymbolStep({registers, object, input, output, stack, codeBase, continuous = false}, cache) {
+function createSymbolStep({registers, object, input, output, stack, codeBase, continuous = false}, cache, preparation) {
     const r = registers, o = object.view, s = stack.view;
     const decline = Symbol();
     // The frequency walk and cumulative updates visit up to 314 words
@@ -207,7 +288,7 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
         return times;
     };
     const index = cache && model && cache(o, input);
-    const codes = index && new Uint32Array(96);
+    const codes = index && new Uint32Array(symbolGroupSize);
     function flush() {
         // Prefix updates cannot leave gaps. Only complete groups are pending.
         if (pending) {
@@ -229,7 +310,7 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
             || word(0x4c) !== base + 0x84 || word(0x50) !== base + 0x570
             || word(0x54) !== base + 0xa5c || word(0x58) !== base + 0x4a60
             || word(0x5c) !== base + 0x4f48 || word(0x48) !== base + 0x5434
-            || word(0x68) !== output.base || !sum || sum > 0x7ffe) return 0;
+            || word(0x68) !== output.base || !sum || sum > (preparation?.rescale ? 0x7fff : 0x7ffe)) return 0;
         low = word(0x78); high = word(0x7c); value = word(0x80);
         mask = word(0x6c); byte = word(0x70); cursor = word(0x64);
         if (!validInterval()) return 0;
@@ -274,7 +355,7 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
         try {
             do {
                 if (stream && !writing) {
-                    const hit = stream.groups.get(count);
+                    const hit = stream.groups.get(groupKey(count, value));
                     if (hit && hit.after.cost <= budget - charged && hit.written <= output.bytes.length
                         && hit.low === low && hit.high === high && hit.value === value && hit.mask === mask && hit.byte === byte) {
                         flush();
@@ -310,12 +391,19 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
                 cost = 43;
                 const scaled = divide((value - low + 1) * sum - 1, range);
                 const symbol = search(0x570, 314, scaled), symbolCharacter = word(0x4f48 + symbol * 4);
-                const frequency = word(0x84 + symbol * 4);
+                let frequency = word(0x84 + symbol * 4);
                 if (symbolCharacter > 313 || !frequency) break;
                 high = low + divide(range * cumulative(symbol - 1), sum);
                 low += divide(range * cumulative(symbol), sum);
                 const normalizations = normalize();
                 const savedModelR4 = normalizations ? value : base + 0x570;
+                // Only the offline scratch decoder can cross a rescale.
+                // The guest executes this symbol in the original routine.
+                if (sum === 0x7fff) {
+                    preparation.rescale();
+                    frequency = word(0x84 + symbol * 4);
+                    sum = word(0x570);
+                }
                 let rank = symbol;
                 if (model) {
                     while (rank > 0 && model[0x84 / 4 + rank - 1] === frequency) rank--;
@@ -369,7 +457,7 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
                 charged += cost;
                 sum++;
                 if (group) {
-                    codes[used++] = symbolCharacter | (distance << 9);
+                    codes[used++] = symbolCharacter | (distance << 9) | (preparation ? rank << 22 : 0);
                     // Encode addresses relative to the current object.
                     residue4 = normalizations ? savedModelR4 : -1;
                     residue1 = match || swapped ? finalR1 : -(0x84 + symbol * 4);
@@ -400,9 +488,32 @@ function createSymbolStep({registers, object, input, output, stack, codeBase, co
     };
 }
 
+// Packaging supplies private scratch views and consumes the groups in order.
+// Do not record the rescale symbol, whose guest instruction count differs.
+export function recordOriginalSymbolGroups(options, record, rescale) {
+    function recorder(view, input) {
+        const {positions, snapshot} = arithmeticViews(view);
+        return {
+            select: total => ({total, positions, end: 0}),
+            snapshot,
+            save(stream, group, codes, length, end, written, after) {
+                const data = input.bytes.subarray(group.cursor - input.base, end - input.base);
+                const next = snapshot();
+                record(stream, {...group, codes: codes.slice(0, length), data, next, written, after});
+                return next;
+            }
+        };
+    }
+    const batch = createSymbolStep({...options, continuous: true}, recorder, {record});
+    const boundary = createSymbolStep({...options, continuous: false}, null, {rescale});
+    while (batch(0x7fffffff) && options.object.view.getUint32(0x570, true) === 0x7fff) {
+        if (!boundary(0x7fffffff)) break;
+    }
+}
+
 // The native selected-entry bridge supplies actual CPU geometry and authenticated
 // MMU spans. No guest virtual address is interpreted as a host pointer here.
-export function createOriginalSymbolFactory(entries) {
+export function createOriginalSymbolFactory(entries, encoded) {
     return function configure({geometry, heap, resolve, diagnostics = false, continuous, window}) {
         if (!Array.isArray(geometry) || geometry.length !== 8 || typeof heap !== 'function'
             || typeof resolve !== 'function') throw new TypeError('Original semantic memory authority');
@@ -412,7 +523,7 @@ export function createOriginalSymbolFactory(entries) {
             || (reg & 3)) throw new TypeError('Original semantic CPU geometry');
         const overlap = (a, an, b, bn) => a < b + bn && b < a + an;
         const stats = diagnostics ? {contexts: 0, inputSpans: 0, recorded: 0, reused: 0} : null;
-        const cache = continuous && createArithmeticIndex(36 * 1024 * 1024, stats);
+        const cache = continuous && createArithmeticIndex(36 * 1024 * 1024, stats, encoded);
         return {abi: 'original-resource-symbol-v1', stats, entries: entries.map(row => {
             const registers = new Uint32Array(17);
             let cached = null;

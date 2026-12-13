@@ -2,6 +2,7 @@
 // frequency tie and a match which crosses the end of the history ring.
 import assert from 'node:assert/strict';
 import {createOriginalSymbolStep, createOriginalSymbolFactory} from '../../emu/wasm-js/ari-lz-semantics.mjs';
+import {prepareArithmeticIndex} from '../../emu/wasm-js/ari-lz-prepare.mjs';
 
 function fixture(offset, match, ties, continuous = false, capacity = 100) {
     const region = (base, length) => {
@@ -120,9 +121,10 @@ for (const stop of ['object', 'stack', 'output']) for (const prefix of [0, 1, 3,
     }
 }
 
-// A second load may use new allocations, a different history and a
-// different budget. Compare each resumed boundary to individual symbols.
-for (const match of [false, true]) {
+// Both a second load and an index prepared before the first load must
+// honor new allocations, a different history and a different budget.
+for (const kind of ['literal', 'match', 'prepared']) {
+    const match = kind === 'match', prepared = kind === 'prepared';
     const memory = new Uint8Array(0x24000), cpu = 0x1000, words = new Uint32Array(memory.buffer, cpu, 32);
     const host = {object: 0x2000, stack: 0x9000, output: 0x10000, input: 0x20000};
     let expected, generation = 0;
@@ -134,15 +136,37 @@ for (const match of [false, true]) {
         }
         return 0;
     };
-    const factory = createOriginalSymbolFactory([{codeBase: 0x8000}]);
-    const {entries: [entry], stats} = factory({geometry: [128, 0, 64, 68, 72, 76, 80, 84], heap: () => memory,
-        continuous: true, diagnostics: true, window: () => 0, resolve});
     function fresh() {
         const state = fixture(0, match, true, false, 65536);
         if (match) for (let i = 1; i <= 314; i++) state.object.view.setUint32(0x4f48 + i * 4, 313, true);
+        if (prepared) {
+            const {object, input} = state;
+            input.view.setUint32(0, 65536, true);
+            for (let i = 7; i < input.bytes.length; i++) input.bytes[i] = i * 37;
+            object.view.setUint32(0x64, input.base + 7, true);
+            object.view.setUint32(0x6c, 128, true);
+            for (let i = 1; i <= 314; i++) {
+                object.view.setUint32(0x4a60 + (i - 1) * 4, i, true);
+                object.view.setUint32(0x4f48 + i * 4, i - 1, true);
+            }
+            for (let i = 4096, sum = 0; i > 0; i--) {
+                sum += Math.floor(10000 / (i + 200));
+                object.view.setUint32(0xa5c + (i - 1) * 4, sum, true);
+            }
+        }
         return state;
     }
     const sample = fresh();
+    const archive = prepared && prepareArithmeticIndex([sample.input.bytes]);
+    const configure = encoded => createOriginalSymbolFactory([{codeBase: 0x8000}], encoded)({
+        geometry: [128, 0, 64, 68, 72, 76, 80, 84], heap: () => memory,
+        continuous: true, diagnostics: true, window: () => 0, resolve});
+    if (prepared) {
+        assert(archive.symbols > 96 && archive.groups > 1);
+        if (Uint8Array.fromBase64 && Uint8Array.prototype.toBase64)
+            assert.throws(() => configure(archive.encoded.slice(0, -4)), /arithmetic index/i);
+    }
+    const {entries: [entry], stats} = configure(archive?.encoded);
     let groupCost = 0;
     for (let i = 0; i < 96; i++) groupCost += sample.step(100000);
     function load(change, budgets = [groupCost, 450000, 25000]) {
@@ -164,9 +188,10 @@ for (const match of [false, true]) {
         }
         return stats.reused - before;
     }
-    assert.equal(load(), 0);
     const supported = !!Uint8Array.prototype.toBase64;
-    assert.equal(stats.recorded > 0, supported);
+    const indexed = prepared && supported && !!Uint8Array.fromBase64;
+    assert.equal(load() > 0, indexed);
+    assert.equal(stats.recorded > 0, supported && !indexed);
     assert.equal(load(({object, r, stack, output}) => {
         r[6] = 17; r[4] = 45; r[5] = 91;
         object.bytes.fill(27, 0x5434, 0x6434);
@@ -180,12 +205,37 @@ for (const match of [false, true]) {
             object.view.setUint32(pos, object.view.getUint32(pos, true) + 65536, true);
         }
         input.base += 8192;
-        object.view.setUint32(0x64, input.base, true);
+        object.view.setUint32(0x64, input.base + (prepared ? 7 : 0), true);
     }, [groupCost, 8000, 150000]) > 0, supported);
     assert.equal(load(undefined, [groupCost - 1]), 0);
     for (const offset of [0x70, 0x80, 0x88, 0x574, 0xa60, 0x4a60, 0x4f4c]) {
         assert.equal(load(({object}) => { object.bytes[offset] ^= 1; }, [groupCost]), 0);
     }
-    assert.equal(load(({input}) => { input.bytes[0] = 12; }, [groupCost]), 0);
+    assert.equal(load(({input}) => { input.bytes[prepared ? 7 : 0] = 12; }, [groupCost]), 0);
     load(undefined, [1000, 4840, 500000, 4840]);
+}
+
+// A long member must resume indexing with a fresh model after the guest
+// rescale. Its unrecorded boundary must split the chain of snapshots.
+{
+    const bytes = new Uint8Array(65536);
+    new DataView(bytes.buffer).setUint32(0, 1 << 20, true);
+    for (let i = 4; i < bytes.length; i++) bytes[i] = i * 37;
+    const {encoded, symbols} = prepareArithmeticIndex([bytes]);
+    assert(symbols > 0x7fff);
+    const raw = Buffer.from(encoded, 'base64');
+    let cursor = 0x4004, runs = 0, count = 0;
+    while (cursor < raw.length) {
+        const start = raw.readUInt32LE(cursor + 4), first = raw.readUInt32LE(cursor + 76);
+        if (first) {
+            assert(runs ? start > count : start === 0);
+            runs++;
+        } else assert.equal(start, count);
+        count = raw.readUInt32LE(cursor + 32);
+        cursor += 80 + 4 * raw.readUInt32LE(cursor + 36) + ((raw.readUInt32LE(cursor + 28) + 3) & ~3) + 5032 * first;
+    }
+    assert.equal(cursor, raw.length);
+    assert(runs > 1);
+    createOriginalSymbolFactory([], encoded)({geometry: [128, 0, 64, 68, 72, 76, 80, 84],
+        heap: () => {}, resolve: () => {}, continuous: true});
 }
