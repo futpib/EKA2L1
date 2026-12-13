@@ -1,9 +1,9 @@
 // Exercise both word layouts, including the last cumulative count, a full
 // frequency tie and a match which crosses the end of the history ring.
 import assert from 'node:assert/strict';
-import {createOriginalSymbolStep} from '../../emu/wasm-js/ari-lz-semantics.mjs';
+import {createOriginalSymbolStep, createOriginalSymbolFactory} from '../../emu/wasm-js/ari-lz-semantics.mjs';
 
-function fixture(offset, match, ties) {
+function fixture(offset, match, ties, continuous = false) {
     const region = (base, length) => {
         const bytes = new Uint8Array(new ArrayBuffer(length + offset), offset);
         return {base, bytes, view: new DataView(bytes.buffer, offset)};
@@ -26,8 +26,13 @@ function fixture(offset, match, ties) {
         set(0xa5c + 4 * i, 4096 - i);
         object.bytes[0x5434 + i] = i & 255;
     }
-    const step = createOriginalSymbolStep({registers: r, object, stack, input, output, codeBase});
-    return {step, r, object, stack, output};
+    const step = createOriginalSymbolStep({registers: r, object, stack, input, output, codeBase, continuous});
+    return {step, r, object, stack, input, output, codeBase};
+}
+
+function same(test, expected) {
+    assert.deepEqual(test.r, expected.r);
+    for (const name of ['object', 'stack', 'output']) assert.deepEqual(test[name].bytes, expected[name].bytes);
 }
 
 for (const match of [false, true]) for (const ties of [false, true]) {
@@ -42,13 +47,75 @@ for (const match of [false, true]) for (const ties of [false, true]) {
     for (const offset of [0, 1, 2, 3]) {
         const test = fixture(offset, match, ties);
         const initial = fixture(offset, match, ties);
-        const same = other => {
-            assert.deepEqual(test.r, other.r);
-            for (const name of ['object', 'stack', 'output']) assert.deepEqual(test[name].bytes, other[name].bytes);
-        };
         assert.equal(test.step(slots - 1), 0);
-        same(initial);
+        same(test, initial);
         assert.equal(test.step(slots), slots);
-        same(expected);
+        same(test, expected);
+    }
+}
+
+function singleSteps(state, budget) {
+    let charged = 0;
+    while (charged < budget) {
+        const n = state.step(budget - charged);
+        if (!n) break;
+        charged += n;
+    }
+    return charged;
+}
+
+// Exercise partial groups, rank swaps, carry of an unmatched byte, a
+// failed preview after successful symbols, and the rescale boundary.
+for (const match of [false, true]) for (const ties of [false, true]) {
+    const first = fixture(0, match, ties).step(10000);
+    for (const budget of [first - 1, first, first + 1, 4840, 100000]) {
+        for (const offset of [0, 1]) {
+            const test = fixture(offset, match, ties, true), expected = fixture(1, match, ties);
+            for (const limit of [budget, 4840, 100000, 100000]) {
+                const slots = singleSteps(expected, limit);
+                assert.equal(test.step(limit), slots);
+                assert(slots <= limit);
+                same(test, expected);
+            }
+        }
+    }
+}
+{
+    const test = fixture(0, false, false, true), expected = fixture(0, false, false);
+    for (const state of [test, expected]) state.object.view.setUint32(0x570, 0x7ffd, true);
+    assert.equal(test.step(100000), singleSteps(expected, 100000));
+    same(test, expected);
+    assert.equal(test.object.view.getUint32(0x570, true), 0x7fff);
+    assert.equal(test.step(100000), 0);
+}
+
+// The guest input has a distinct virtual address but maps just before
+// (or directly into) another allocation. Only the disjoint prefix is safe.
+for (const stop of ['object', 'stack', 'output']) for (const prefix of [0, 1, 3, 12]) {
+    const state = fixture(0, false, true), {r, codeBase} = state;
+    const memory = new Uint8Array(0x20000), cpu = 0x1000;
+    const words = new Uint32Array(memory.buffer, cpu, 32);
+    words.set(r);
+    const host = {object: 0x2000, stack: 0x12000, output: 0x10000};
+    for (const name of Object.keys(host)) memory.set(state[name].bytes, host[name]);
+    const resolve = (owner, address, size, write) => {
+        assert.equal(owner, cpu);
+        if (!write && address === state.input.base) return host[stop] - prefix;
+        for (const name of Object.keys(host)) {
+            if (address === state[name].base && size === state[name].bytes.length) return host[name];
+        }
+        return 0;
+    };
+    const configure = createOriginalSymbolFactory([{codeBase}]);
+    const [entry] = configure({geometry: [128, 0, 64, 68, 72, 76, 80, 84], heap: () => memory,
+        continuous: true, window: () => 100000, resolve}).entries;
+    state.input.bytes = state.input.bytes.subarray(0, prefix);
+    const original = memory.slice(), expected = singleSteps(state, 100000);
+    assert.equal(entry.execute(cpu, 4840, 1, 1, 1, 0), expected);
+    if (prefix === 0) assert.deepEqual(memory, original);
+    if (prefix >= 3) assert(expected > 0);
+    assert.deepEqual(words.subarray(0, 17), r);
+    for (const name of Object.keys(host)) {
+        assert.deepEqual(memory.subarray(host[name], host[name] + state[name].bytes.length), state[name].bytes);
     }
 }
