@@ -31,7 +31,7 @@ namespace eka2l1::arm::semantic_js {
         std::size_t exit_count;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
         const program_index *program = nullptr;
-        std::size_t mapped_bytes = 0;
+        std::vector<mapped_span> mapped;
         std::array<std::uint8_t, 32> sha256{};
 #endif
 
@@ -127,6 +127,9 @@ namespace eka2l1::arm::semantic_js {
         add(reinterpret_cast<std::uintptr_t>(records.data()), records.capacity() * sizeof(record));
         add(reinterpret_cast<std::uintptr_t>(proofs.data()), sizeof(proofs));
         for (const auto &item : records) {
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+            add(reinterpret_cast<std::uintptr_t>(item.mapped.data()), item.mapped.capacity() * sizeof(mapped_span));
+#endif
             add(reinterpret_cast<std::uintptr_t>(item.sources.data()), item.sources.capacity() * sizeof(source_record));
             for (const auto &source : item.sources)
                 add(reinterpret_cast<std::uintptr_t>(source.words.data()), source.words.capacity() * 4);
@@ -240,13 +243,20 @@ namespace eka2l1::arm::semantic_js {
         while (entries[i]) i = (i + 1) % entries.size();
         entries[i] = static_cast<std::uint8_t>(function + 1);
     }
-    bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::size_t bytes, const std::uint8_t *sha256,
-            std::uint32_t function, executor invoke, bool diagnostics) {
-        if (!sha256 || !bytes || (bytes & 3u) || bytes > 4096 - (pc & 4095u)
+    bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::uint32_t bytes, const std::uint8_t *sha256,
+            std::uint32_t function, executor invoke, bool diagnostics, const mapped_span *extra, std::size_t extra_count) {
+        if (!sha256 || extra_count > 31 || (extra_count && !extra)
             || function != records.size() || indexed_function(asid, pc) != function_bit
             || !can_install(asid, pc, function, invoke, false)) return false;
         record item{asid, pc, function, {}, invoke, diagnostics, true, false, {}, 0};
-        item.mapped_bytes = bytes;
+        for (std::size_t i = 0; i <= extra_count; ++i) {
+            const auto span = i ? extra[i - 1] : mapped_span{pc, bytes};
+            if (!span.bytes || ((span.pc | span.bytes) & 3u) || span.bytes > 4096 - (span.pc & 4095u)) return false;
+            for (const auto &prior : item.mapped) {
+                if (std::uint64_t(span.pc) + span.bytes > prior.pc && std::uint64_t(prior.pc) + prior.bytes > span.pc) return false;
+            }
+            item.mapped.push_back(span);
+        }
         std::copy_n(sha256, item.sha256.size(), item.sha256.begin());
         protected_spans_dirty = true;
         records.push_back(std::move(item));
@@ -332,15 +342,18 @@ namespace eka2l1::arm::semantic_js {
         auto *core = cpu->parent();
         if (!core->resolve_code || !core->resolve_data) return false;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
-        if (item.mapped_bytes) {
-            core::code_mapping view;
-            if (!core->resolve_code(item.pc, view) || view.address_space != item.asid
-                || !view.bytes || view.size < item.mapped_bytes) return false;
-            accepted.snapshot.assign(view.bytes, view.bytes + item.mapped_bytes);
+        if (!item.mapped.empty()) {
+            accepted.snapshot.clear();
+            for (const auto &span : item.mapped) {
+                core::code_mapping view;
+                if (!core->resolve_code(span.pc, view) || view.address_space != item.asid
+                    || !view.bytes || view.size < span.bytes) return false;
+                accepted.snapshot.insert(accepted.snapshot.end(), view.bytes, view.bytes + span.bytes);
+                accepted.code.push_back({reinterpret_cast<std::uintptr_t>(view.bytes), span.bytes});
+            }
             std::array<std::uint8_t, 32> digest;
             if (mbedtls_sha256(accepted.snapshot.data(), accepted.snapshot.size(), digest.data(), 0)
                 || digest != item.sha256) return false;
-            accepted.code.push_back({reinterpret_cast<std::uintptr_t>(view.bytes), item.mapped_bytes});
         }
 #endif
         for (const auto &source : item.sources) {
@@ -401,8 +414,13 @@ namespace eka2l1::arm::semantic_js {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
         // A service can rewrite this page in place without changing its
         // mapping. The snapshot is valid only while every byte still matches.
-        if (found->mapped_bytes && std::memcmp(reinterpret_cast<const void *>(accepted->code.front().begin),
-                accepted->snapshot.data(), found->mapped_bytes)) return 0;
+        if (!found->mapped.empty()) {
+            const auto *expected = accepted->snapshot.data();
+            for (const auto &span : accepted->code) {
+                if (std::memcmp(reinterpret_cast<const void *>(span.begin), expected, span.bytes)) return 0;
+                expected += span.bytes;
+            }
+        }
 #endif
         struct scope {
             scope(ARMul_State *cpu, proof *item) { active = cpu; active_proof = item; }

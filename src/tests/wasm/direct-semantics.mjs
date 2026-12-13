@@ -263,6 +263,27 @@ try {
     m._ref_asid(2);
     assert.equal(m._guard_run(2,0),0);
     seed();
+    // A mapped helper that reaches another routine depends on all its
+    // bytes, even across pages and after successful authentication.
+    const extra = [{pc:base+4096,bytes:8},{pc:base+1024,bytes:4}];
+    const linked = {...mapped,mappedCode:{...mapped.mappedCode,extra,
+        sha256:createHash('sha256').update(bytes).update(m.HEAPU8.subarray(code*4+4096,code*4+4104))
+            .update(m.HEAPU8.subarray(code*4+1024,code*4+1028)).digest('hex')}};
+    for(const invalid of [null,{},[null],[{pc:base,bytes:4}],[{pc:base+4092,bytes:8}],
+            [{pc:base+4098,bytes:4}],[{pc:base+4096,bytes:0}],extra.concat(extra),Array(32).fill(extra[0])]){
+        assert.equal(bind([{...mapped,mappedCode:{...mapped.mappedCode,extra:invalid}}]),-1);
+    }
+    assert.equal(bind([linked]),1,m.__semanticError);
+    seed();
+    for(const offset of [4096,4103,1024,1027,0,539]){
+        assert.equal(m._guard_run(2,0),2);
+        m.HEAPU8[code*4+offset] ^= 1;
+        assert.equal(m._guard_run(2,0),0);
+        m._ref_generation();
+        assert.equal(m._guard_run(2,0),0);
+        m.HEAPU8[code*4+offset] ^= 1;
+    }
+    assert.equal(m._guard_run(2,0),2);
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
     const multi = {...row,starts:undefined,sources:[{pc:base,words:Array.from(w.subarray(code,code+26))}]};
     assert.equal(bind([{...multi,exits:exits.slice(0,24)}]),1);
