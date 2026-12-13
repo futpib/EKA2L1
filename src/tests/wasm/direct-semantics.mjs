@@ -38,9 +38,10 @@ function pixelKernels(env){
         assert.equal(rgba[rows*output],0xffffffff);
     }
     const src=new Uint16Array(w.buffer,env.strip,2048);
+    assert.equal(env.weighted,true);
     let blends=0;
     for(const mask of [0,1,2,0x80000000,0xa1020481,0xffffffff]){
-        for(const mode of [2,4,5]){
+        for(const mode of [1,2,3,4,5])for(const black of [0,0x80000015,0xffffffff]){
             for(let i=0;i<2048;i++){
                 src[i]=i%11 ? (i*953)&0xffdf : 32;
                 pixels[i]=(i*31+mode*7193)&65535;
@@ -51,18 +52,23 @@ function pixelKernels(env){
                 if(!(mask&(1<<block)))continue;
                 for(let i=0;i<64;i++){
                     const index=block*8+(i&7)+(i>>>3)*256;
+                    // The mask is indexed by destination column. Source
+                    // blocks are tightly packed, even for sparse masks.
+                    if(black&(1<<block))src[offset]=i%3?0:32;
                     const left=expected[index],right=src[offset++];
                     if(right===32)continue;
                     let result=0;
                     for(const shift of [0,6,11]){
                         const x=(left>>>shift)&31,y=(right>>>shift)&31;
-                        result|=(mode===2?(x+y)>>1:mode===4?Math.min(31,x+y):Math.max(0,x-y))<<shift;
+                        const value=mode===1?(x+3*y)>>2:mode===2?(x+y)>>1:mode===3?(3*x+y)>>2
+                            :mode===4?Math.min(31,x+y):Math.max(0,x-y);
+                        result|=value<<shift;
                     }
                     expected[index]=result;
                     blends++;
                 }
             }
-            env.blend(p,mask,mode);
+            env.blend(p,mask,mode,black);
             assert.deepEqual(pixels.subarray(0,2049),expected);
         }
     }
