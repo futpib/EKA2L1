@@ -350,8 +350,11 @@ namespace eka2l1::arm::semantic_js {
             || !cpu->parent()->resolve_code || mapping(cpu) != active_proof->mapping
             || cpu->trans_gen != active_proof->generation) return nullptr;
         const auto &item = records[active_proof->record_index];
-        if (!item.program || item.program->thumb_starts.empty() || cpu->instruction_cache_asid != item.asid)
-            return nullptr;
+        // A checked routine with fixed exits may also read literals from
+        // a loaded module, for example while computing its checksum.
+        const bool mixed = item.program && !item.program->thumb_starts.empty();
+        const bool bounded = !item.mapped.empty() && item.exit_count;
+        if ((!mixed && !bounded) || cpu->instruction_cache_asid != item.asid) return nullptr;
         core::code_mapping view;
         if (!cpu->parent()->resolve_code(page, view) || view.address_space != item.asid
             || !view.readable || !view.bytes || view.size < text_page.size()) return nullptr;

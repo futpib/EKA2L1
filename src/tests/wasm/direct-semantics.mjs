@@ -412,7 +412,41 @@ try {
     for (const bad of [exits,[base],[base+2],[base+540],[base+4104],[base+4,base+4]]) {
         assert.equal(bind([{...linked,exits:bad}]),-1);
     }
+    // A checksum may span another executable page. Only a bounded
+    // routine in this address space can read the isolated snapshot.
+    const modulePage=base+8192;
+    assert.equal(bind([linked]),1,m.__semanticError);
+    seed();
+    action = (owner,budget) => {
+        assert.equal(env.copyText(owner,modulePage),0);
+        return budget;
+    };
+    assert.equal(m._guard_run(2,0),2);
     assert.equal(bind([{...linked,exits:[base+8,base+4096]}]),1,m.__semanticError);
+    const moduleCopy = () => {
+        seed();
+        let address;
+        action = (owner,budget) => {
+            assert.equal(env.resolve(owner,modulePage,4,0),0);
+            assert.equal(env.resolve(owner,modulePage,4,1),0);
+            assert.equal(env.copyText(owner,modulePage+4),0);
+            assert.equal(env.copyText(owner,0x1000),0);
+            address=env.copyText(owner,modulePage);
+            m._ref_register(15,base+8);
+            return budget;
+        };
+        assert.equal(m._guard_run(2,0),2);
+        assert.equal(env.copyText(cpu,modulePage),0);
+        return address;
+    };
+    m._ref_deny(modulePage+4092,modulePage+4096,1);
+    assert.equal(moduleCopy(),0);
+    m._ref_deny(0,0,0);
+    const copy=moduleCopy();
+    assert(copy);
+    const saved=m.HEAPU8[copy+4095];
+    m.HEAPU8[copy+4095]^=1;
+    assert.equal(m.HEAPU8[moduleCopy()+4095],saved);
     for (const pc of [base+8,base+4096,base+4]) {
         seed();
         action = (owner,budget) => { m._ref_register(15,pc);return budget; };
