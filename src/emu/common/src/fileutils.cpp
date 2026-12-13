@@ -27,6 +27,10 @@
 #include <common/time.h>
 #include <re2/re2.h>
 
+#if defined(__EMSCRIPTEN__) && defined(EKA2L1_DIRECT_SEMANTICS)
+#include "memfs_case.h"
+#endif
+
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -454,6 +458,19 @@ namespace eka2l1::common {
     }
 
     std::string find_case_sensitive_file_name(const std::string &folder_path, const std::string &insensitive_name, const file_type type) {
+#if defined(__EMSCRIPTEN__) && defined(EKA2L1_DIRECT_SEMANTICS)
+        std::string exact = insensitive_name;
+        const auto hit = lookup_memfs_ascii(folder_path.c_str(), exact.data(), exact.size());
+        if (hit == 0) {
+            return "";
+        }
+        if (hit > 0) {
+            if (type != FILE_INVALID && is_dir(add_path(folder_path, exact)) != (type == FILE_DIRECTORY)) {
+                return "";
+            }
+            return exact;
+        }
+#endif
         const std::uint64_t stamp = directory_change_stamp(folder_path);
         const std::string folded_name = fold_file_name(insensitive_name);
 

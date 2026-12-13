@@ -107,6 +107,10 @@ add_library(common
         ${CUSTOM_COMMON_SOURCE}
         )
 
+if (EKA2L1_DIRECT_SEMANTICS)
+    set_property(SOURCE src/fileutils.cpp APPEND PROPERTY COMPILE_DEFINITIONS EKA2L1_DIRECT_SEMANTICS=1)
+endif()
+
 if (NOT EMSCRIPTEN)
     target_sources(common PRIVATE
         include/common/upnp.h
