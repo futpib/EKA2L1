@@ -48,6 +48,35 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
+    // Read across the end of the bounded sink after two partial overflows.
+    // Every retained frame must still have its original position and channels.
+    {
+        auto driver = make_clocked_audio_driver(false, true);
+        std::size_t cursor = 0;
+        auto stream = driver->new_output_stream(48000, 2, [&](std::int16_t *out, std::size_t n) {
+            for (std::size_t i = 0; i < n; ++i, ++cursor) {
+                out[2 * i] = static_cast<std::int16_t>(cursor % 32000);
+                out[2 * i + 1] = -out[2 * i];
+            }
+            return n;
+        });
+        require(stream && stream->start());
+        std::array<std::int16_t, 4096> data;
+        auto read = [&](std::size_t start, std::size_t n) {
+            require(read_clocked_audio(data.data(), n) == n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto expected = static_cast<std::int16_t>((start + i) % 32000);
+                require(data[2 * i] == expected && data[2 * i + 1] == -expected);
+            }
+        };
+        pump_clocked_audio(505000);
+        read(240, 137);
+        pump_clocked_audio(752500);
+        for (std::size_t offset = 0; offset < 24000; offset += 1133)
+            read(12120 + offset, std::min<std::size_t>(1133, 24000 - offset));
+        require(read_clocked_audio(data.data(), 1) == 0);
+        require(clocked_audio_stats() == "{\"queued\":0,\"dropped\":11983,\"read\":24137}");
+    }
     // Clip completion follows the resampler's final output, once only. Explicit
     // stops cancel completion, including for streams that require resampling.
     for (unsigned rate : { 44100, 48000 })

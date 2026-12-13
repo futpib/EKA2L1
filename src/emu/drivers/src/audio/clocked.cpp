@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cubeb_resampler.h>
-#include <deque>
 #include <drivers/audio/clocked.h>
 #include <fstream>
 #include <sstream>
@@ -17,8 +16,26 @@ namespace eka2l1::drivers {
         // callback may queue guest notifications, but cannot destroy its stream.
         constexpr unsigned rate = 48000, quantum = 480, capacity = rate / 2;
         std::mutex sink_mutex;
-        std::deque<std::array<std::int16_t, 2>> sink;
+        std::array<std::int16_t, 2 * capacity> sink;
+        std::size_t sink_head = 0, sink_frames = 0;
         std::uint64_t sink_dropped = 0, sink_read = 0;
+        // A quantum fits in the ring. A full sink drops the oldest frames,
+        // independent of how many frames the browser reads per task.
+        void enqueue(const std::int16_t *data, std::size_t n) {
+            static_assert(quantum <= capacity);
+            std::lock_guard<std::mutex> lock(sink_mutex);
+            const auto tail = (sink_head + sink_frames) % capacity;
+            const auto first = std::min(n, capacity - tail);
+            std::copy_n(data, first * 2, sink.data() + tail * 2);
+            std::copy_n(data + first * 2, (n - first) * 2, sink.data());
+            sink_frames += n;
+            if (sink_frames > capacity) {
+                sink_dropped += sink_frames - capacity;
+                sink_head = (tail + n) % capacity;
+                sink_frames = capacity;
+            }
+        }
+
         class clock_driver;
         clock_driver *active = nullptr;
         class clock_stream final : public audio_output_stream {
@@ -78,7 +95,7 @@ namespace eka2l1::drivers {
                     throw std::runtime_error("Only one clocked audio device is supported");
                 active = this;
                 std::lock_guard<std::mutex> lock(sink_mutex);
-                sink.clear();
+                sink_head = sink_frames = 0;
                 sink_dropped = sink_read = 0;
             }
             ~clock_driver() override { active = nullptr; }
@@ -96,6 +113,8 @@ namespace eka2l1::drivers {
                 while (frames < target) {
                     const auto n = static_cast<unsigned>(std::min<std::uint64_t>(quantum, target - frames));
                     std::array<float, quantum * 2> sum{};
+                    std::array<std::int16_t, quantum * 2> packet;
+                    bool passthrough = false;
                     const auto current = streams;
                     std::vector<clock_stream *> drained;
                     for (auto *stream : current) {
@@ -107,32 +126,28 @@ namespace eka2l1::drivers {
                             throw std::runtime_error("Clocked audio resampler failed");
                         const auto channels = stream->get_channels();
                         const float gain = stream->volume * master_volume() / 100.0f;
-                        for (long i = 0; i < got; ++i)
-                            for (unsigned ch = 0; ch < 2; ++ch)
-                                sum[i * 2 + ch] += output[i * channels + (channels == 1 ? 0 : ch)] * gain;
+                        if (current.size() == 1 && channels == 2 && gain == 1.0f && got == n) {
+                            // The full stereo packet is already clipped, signed PCM.
+                            std::copy_n(output.data(), n * 2, packet.data());
+                            passthrough = true;
+                        } else {
+                            for (long i = 0; i < got; ++i)
+                                for (unsigned ch = 0; ch < 2; ++ch)
+                                    sum[i * 2 + ch] += output[i * channels + (channels == 1 ? 0 : ch)] * gain;
+                        }
                         if (retain)
                             events << "{\"virtual_us\":" << us << ",\"stream\":" << stream->id << ",\"event\":\"render\",\"value\":" << got << ",\"rate\":" << stream->get_sample_rate() << ",\"channels\":" << unsigned(channels) << ",\"gain\":" << gain << "}\n";
                         if (got < n)
                             drained.push_back(stream);
                     }
-                    std::vector<std::array<std::int16_t, 2>> packet(n);
-                    for (unsigned i = 0; i < n; ++i)
-                        for (unsigned ch = 0; ch < 2; ++ch) {
-                            auto sample = static_cast<std::int16_t>(std::clamp(sum[i * 2 + ch], -32768.0f, 32767.0f));
-                            packet[i][ch] = sample;
-                            if (retain)
-                                pcm.push_back(sample);
-                        }
-                    if (playback) {
-                        std::lock_guard<std::mutex> lock(sink_mutex);
-                        for (auto value : packet) {
-                            if (sink.size() == capacity) {
-                                sink.pop_front();
-                                ++sink_dropped;
-                            }
-                            sink.push_back(value);
-                        }
+                    if (!passthrough) {
+                        for (unsigned i = 0; i < n * 2; ++i)
+                            packet[i] = static_cast<std::int16_t>(std::clamp(sum[i], -32768.0f, 32767.0f));
                     }
+                    if (retain)
+                        pcm.insert(pcm.end(), packet.begin(), packet.begin() + n * 2);
+                    if (playback)
+                        enqueue(packet.data(), n);
                     frames += n;
                     // The final samples belong to this guest-clock interval.
                     // Publish them before delivering completion to the guest.
@@ -175,18 +190,24 @@ namespace eka2l1::drivers {
     }
     std::size_t read_clocked_audio(std::int16_t *out, std::size_t frames) {
         std::lock_guard<std::mutex> lock(sink_mutex);
-        auto n = std::min(frames, sink.size());
-        for (std::size_t i = 0; i < n; ++i) {
-            out[i * 2] = sink.front()[0];
-            out[i * 2 + 1] = sink.front()[1];
-            sink.pop_front();
-        }
+        const auto n = std::min(frames, sink_frames);
+        if (!n)
+            return 0;
+        const auto first = std::min(n, capacity - sink_head);
+        std::copy_n(sink.data() + sink_head * 2, first * 2, out);
+        std::copy_n(sink.data(), (n - first) * 2, out + first * 2);
+        sink_head = (sink_head + n) % capacity;
+        sink_frames -= n;
         sink_read += n;
         return n;
     }
-    std::string clocked_audio_stats() {
+    clocked_audio_counters clocked_audio_snapshot() {
         std::lock_guard<std::mutex> lock(sink_mutex);
-        return "{\"queued\":" + std::to_string(sink.size()) + ",\"dropped\":" + std::to_string(sink_dropped) + ",\"read\":" + std::to_string(sink_read) + "}";
+        return { sink_frames, sink_dropped, sink_read };
+    }
+    std::string clocked_audio_stats() {
+        const auto counts = clocked_audio_snapshot();
+        return "{\"queued\":" + std::to_string(counts.queued) + ",\"dropped\":" + std::to_string(counts.dropped) + ",\"read\":" + std::to_string(counts.read) + "}";
     }
     void export_clocked_audio(const std::string &dir, std::uint64_t us) {
         if (!active || !active->retain)
@@ -233,6 +254,7 @@ namespace eka2l1::drivers {
     void pump_clocked_audio(std::uint64_t) {}
     void export_clocked_audio(const std::string &, std::uint64_t) {}
     std::size_t read_clocked_audio(std::int16_t *, std::size_t) { return 0; }
+    clocked_audio_counters clocked_audio_snapshot() { return {}; }
     std::string clocked_audio_stats() { return "{}"; }
 }
 #endif

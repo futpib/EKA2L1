@@ -9,5 +9,10 @@ namespace eka2l1::drivers {
     void pump_clocked_audio(std::uint64_t us);
     void export_clocked_audio(const std::string &directory, std::uint64_t us);
     std::size_t read_clocked_audio(std::int16_t *out, std::size_t frames);
+    struct clocked_audio_counters {
+        std::size_t queued;
+        std::uint64_t dropped, read;
+    };
+    clocked_audio_counters clocked_audio_snapshot();
     std::string clocked_audio_stats();
 }
