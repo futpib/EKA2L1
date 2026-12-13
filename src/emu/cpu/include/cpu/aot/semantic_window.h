@@ -9,7 +9,9 @@ namespace eka2l1::arm::semantic_js {
     // fits before the next event, but cannot move the clock itself.
     struct quantum_window {
         static constexpr std::uint32_t quantum = 4840;
-        static constexpr std::uint32_t cap = 1u << 20;
+        // A layer or resource decode can fill several hundred quanta.
+        // Still stop before the scheduler's next timer or thread deadline.
+        static constexpr std::uint32_t cap = 1u << 22;
         using bound = std::uint32_t (*)(void *, std::uint32_t, std::uint32_t);
         using charge = void (*)(void *, std::uint32_t);
 

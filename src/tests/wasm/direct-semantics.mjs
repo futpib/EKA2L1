@@ -230,9 +230,11 @@ try {
     // Compare with unmodified execution both across and at the exact end
     // of a slice. An initial B changes the prefix before the first callback.
     const cases=[];
-    for(const offset of [0,4])for(const cap of [0,quantum*2-1,quantum*2,quantum*4+1]){
-        for(const extra of [0,1,2,quantum-1,quantum,quantum*2+3]){
-            const limit = Math.max(quantum,Math.floor(cap/quantum)*quantum);
+    const maximum=1<<22;
+    for(const offset of [0,4])for(const cap of [0,quantum*2-1,quantum*2,quantum*4+1,quantum*256+1,maximum+quantum]){
+        const limit = Math.max(quantum,Math.floor(Math.min(cap,maximum)/quantum)*quantum);
+        const extras = cap > (1<<20) ? [limit-quantum-1,cap] : [0,1,2,quantum-1,quantum,quantum*2+3];
+        for(const extra of extras){
             const original = Math.min(quantum+extra,limit);
             const total = Math.ceil(original/quantum)*quantum;
             m._ref_unbind();

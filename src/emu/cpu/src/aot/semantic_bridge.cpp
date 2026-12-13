@@ -10,6 +10,7 @@
 #include <cstddef>
 
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+#include <cpu/aot/semantic_window.h>
 #include "semantic_pixels.h"
 #endif
 
@@ -20,10 +21,10 @@ EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_resolve(ARMul_State *cpu, unsigned
 }
 }
 EM_JS(unsigned, semantic_call, (ARMul_State *cpu, unsigned function_index, unsigned budget,
-        unsigned generation, unsigned asid, unsigned mapping_low, unsigned mapping_high, unsigned epoch), {
+        unsigned generation, unsigned asid, unsigned mapping_low, unsigned mapping_high, unsigned epoch, unsigned max_count), {
     try {
         var result = Module['__semanticFunctions'][function_index](cpu, budget, generation, asid, mapping_low, mapping_high, epoch);
-        if (!Number.isInteger(result) || result < 0 || result > 1048576) throw Error('Invalid original semantic count');
+        if (!Number.isInteger(result) || result < 0 || result > max_count) throw Error('Invalid original semantic count');
         return result >>> 0;
     } catch (error) { Module['__semanticError'] = String(error); return 0xffffffff; }
 });
@@ -31,11 +32,13 @@ static unsigned execute_semantic(ARMul_State *cpu, unsigned function, unsigned b
     const auto mapping = cpu->parent()->code_mapping_generation->load(std::memory_order_acquire);
 #if defined(EKA2L1_DIRECT_SEMANTICS)
     const auto epoch = eka2l1::arm::semantic_js::cache_epoch();
+    constexpr unsigned max_count = eka2l1::arm::semantic_js::quantum_window::cap;
 #else
     const unsigned epoch = 0;
+    constexpr unsigned max_count = 1u << 20;
 #endif
     return semantic_call(cpu, function, budget, cpu->trans_gen, cpu->instruction_cache_asid,
-        static_cast<unsigned>(mapping), static_cast<unsigned>(mapping >> 32), epoch);
+        static_cast<unsigned>(mapping), static_cast<unsigned>(mapping >> 32), epoch, max_count);
 }
 extern "C" {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
