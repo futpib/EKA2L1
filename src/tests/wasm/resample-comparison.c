@@ -49,6 +49,47 @@ static void compare(unsigned channels, unsigned hz, unsigned quality) {
     speex_resampler_destroy(actual);
 }
 
+// Drive all 160 phases over silence, impulses, clipped peaks and quiet
+// and loud signals. Unequal channels and changing rates interrupt the
+// identical-channel path and carry the histories through both filters.
+static void check_pcm(void) {
+    int error = 0;
+    SpeexResamplerState *a = original_resampler_init(2, 44100, 48000, 5, &error);
+    assert(a && !error);
+    SpeexResamplerState *b = speex_resampler_init(2, 44100, 48000, 5, &error);
+    assert(b && !error);
+    short input[1024], left[2048], right[2048];
+    for (unsigned i = 0; i < 1200; ++i) {
+        if (i >= 200 && i % 200 < 2) {
+            unsigned rate = i % 2 ? 44100 : 22050;
+            assert(!original_resampler_set_rate(a, rate, 48000));
+            assert(!speex_resampler_set_rate(b, rate, 48000));
+        }
+        unsigned n = i % 11 ? 441 : sample() % 513, m = n;
+        unsigned want = i % 11 ? 480 : sample() % 1025, got = want;
+        for (unsigned j = 0; j < n; ++j) {
+            const short x = (short)(sample() >> 16);
+            short v = x / (1 << (i / 20 % 12));
+            if (i % 53 == 0) v = j % 2 ? -32768 : 32767;
+            if (i % 53 == 1) v = 0;
+            if (i % 53 == 2) v = j == 220 ? x : 0;
+            if (i % 53 == 3) v = (short)i;
+            if (i % 53 == 4) v = j % 2 ? -16384 : 16384;
+            if (i % 53 == 5) v = j % 2 ? -16385 : 16385;
+            input[2 * j] = v;
+            input[2 * j + 1] = i % 61 ? v : x;
+        }
+        memset(left, 0xff, sizeof(left));
+        memset(right, 0xff, sizeof(right));
+        assert(!original_resampler_process_interleaved_int(a, input, &n, left, &want));
+        assert(!speex_resampler_process_interleaved_int(b, input, &m, right, &got));
+        assert(n == m && want == got && !memcmp(left, right, sizeof(left)));
+        ++total_calls;
+    }
+    original_resampler_destroy(a);
+    speex_resampler_destroy(b);
+}
+
 int main(void) {
     const unsigned rates[] = {8000, 11025, 16000, 22050, 44100, 48000};
     for (unsigned j = 0; j < 6; ++j) {
@@ -56,6 +97,7 @@ int main(void) {
         compare(2, rates[j], 3);
         compare(1, rates[j], 5);
     }
+    check_pcm();
     printf("Matched %u interleaved resampler calls\n", total_calls);
     return 0;
 }
