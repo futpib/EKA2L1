@@ -38,3 +38,39 @@ extern "C" EMSCRIPTEN_KEEPALIVE int mix_s8(const signed char *src, unsigned leng
     }
     return clips;
 }
+
+// Interpolate signed bytes at 12-bit fractional positions. The JS caller
+// admits both spans and retains the final sample and any change of voice.
+// Account for the longer paths through the two saturation branches before
+// committing each sample. Use exact integer fields in the double result
+// so even a 4096-frame run needs only one crossing of the JS boundary.
+extern "C" EMSCRIPTEN_KEEPALIVE double mix_linear_s8(const signed char *src, unsigned length,
+    short *dest, unsigned count, unsigned remaining, unsigned phase, unsigned step, unsigned gain,
+    unsigned mix, unsigned budget) {
+    if (count > 4096 || length < 2 || phase >= 4096 || step > 61440) return 0;
+    unsigned clips = 0, spent = 0, j = 0;
+    for (; j < count; ++j, phase += step) {
+        const unsigned index = phase >> 12;
+        if (index + 1 >= length || (phase + step) >> 12 >= remaining) break;
+        const int a = src[index], b = src[index + 1];
+        const int value = a + (((b - a) * static_cast<int>(phase & 4095)) >> 12);
+        // ARM multiplication and addition both wrap before the signed clamp.
+        unsigned sample = static_cast<unsigned>(value) * gain;
+        unsigned price = mix ? 46 : 37;
+        if (mix) {
+            sample += static_cast<unsigned>(dest[j]);
+            if (static_cast<int>(sample) > 32767) {
+                sample = 32767;
+                price += 4;
+            } else if (static_cast<int>(sample) < -32768) {
+                sample = static_cast<unsigned>(-32768);
+                price += 7;
+            }
+        }
+        if (spent + price > budget) break;
+        clips += price > 46;
+        spent += price;
+        dest[j] = static_cast<short>(sample);
+    }
+    return (static_cast<double>(spent) * 8192 + clips) * 8192 + j;
+}

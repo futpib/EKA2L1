@@ -52,6 +52,123 @@ function voiceKernel(env){
     return frames;
 }
 
+function linearVoiceKernel(env){
+    const p=m._ref_map(0x400000,0x8000,3);
+    const src=new Int8Array(w.buffer,p+7,16384);
+    const dest=new Int16Array(w.buffer,p+0x4012,4100);
+    let seed=8191,frames=0,positive=0,negative=0;
+    const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(let i=0;i<src.length;i++)src[i]=next()>>>20;
+    for(let run=0;run<350;run++){
+        const count=run%7===0?4096:(next()>>>14)%4097;
+        const phase=[4095,0,next()&4095][run%3];
+        const step=[4096,0,61440,1,7056,next()%61441][run%6];
+        const gain=[256,-256,1000,0x80000000,next()][run%5];
+        const mix=+(run%3!==1),remaining=run%9===1?2:src.length-1;
+        const length=run%8===1?202:src.length;
+        const budget=run%5===0?0xffffffff:next()%206000;
+        for(let i=0;i<dest.length;i++)dest[i]=next()>>>16;
+        const before=src.slice(),expected=dest.slice();
+        let spent=0,j=0,clip=0;
+        for(;j<count;j++){
+            const pos=phase+j*step,index=pos>>>12;
+            if(index+1>=length||((pos+step)>>>12)>=remaining)break;
+            const sample=src[index]+(((src[index+1]-src[index])*(pos&4095))>>12);
+            let value=Math.imul(sample,gain),price=mix?46:37;
+            if(mix){
+                value=(value+expected[j+1])|0;
+                if(value>32767){value=32767;price+=4;}
+                else if(value< -32768){value=-32768;price+=7;}
+            }
+            if(spent+price>budget)break;
+            positive+=price===50;negative+=price===53;clip+=price>46;
+            expected[j+1]=value;
+            spent+=price;
+        }
+        const result=env.mixLinearS8(src.byteOffset,length,dest.byteOffset+2,count,remaining,phase,step,gain,mix,budget);
+        assert.equal(result,(spent*8192+clip)*8192+j);
+        assert.deepEqual(dest,expected);
+        assert.deepEqual(src,before);
+        frames+=j;
+    }
+    const before=dest.slice();
+    for(const [count,length,phase,step,budget] of [
+        [4097,100,0,1,100],[8,1,0,1,100],[8,100,4096,1,100],[8,100,0,61441,100],[8,100,0,4096,45],
+    ]){
+        assert.equal(env.mixLinearS8(src.byteOffset,length,dest.byteOffset,count,length,phase,step,256,1,budget),0);
+        assert.deepEqual(dest,before);
+    }
+    assert(frames>100000&&positive&&negative);
+    return frames;
+}
+
+function meshKernels(env){
+    const p=m._ref_map(0x410000,0x20000,3);
+    const faces=new Uint32Array(w.buffer,p+4,7*64);
+    const halves=new Uint16Array(w.buffer,faces.byteOffset,faces.length*2);
+    const pairs=new Uint16Array(w.buffer,p+2050,1024);
+    const xyz=new Uint16Array(w.buffer,p+8194,3*512);
+    const colors=new Uint32Array(w.buffer,p+12292,512);
+    const positions=new Uint16Array(w.buffer,p+16384,3*384+2);
+    const rgba=new Uint32Array(w.buffer,p+20480,386);
+    const uv=new Uint32Array(w.buffer,p+24576,386);
+    let seed=17,total=0;
+    const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(const v of [xyz,colors])for(let i=0;i<v.length;i++)v[i]=next()>>>5;
+    for(let i=0;i<pairs.length;i++)pairs[i]=next()>>>23;
+    const tri=[0,2,1],quad=[0,2,3,3,1,0];
+    for(let round=0;round<300;round++){
+        const count=round%4===0?64:1+next()%120,cap=Math.min(64,count);
+        const budget=round%3===0?65535:round<6?180:next()%20000;
+        positions.fill(0x3333);rgba.fill(0xa5);uv.fill(0xcc);
+        const pos=positions.slice(),tints=rgba.slice(),coords=uv.slice();
+        let n=0,k=0,high=0,top=0,max=0,lastTri=0,lastQuad=0,cost=0;
+        for(let i=0;i<cap;i++){
+            const index=i*7;
+            faces[index]=round%9===0?10:round%9===1?8:8|((next()>>>20)&2);
+            if(round%5===4&&i===11)faces[index]|=1;
+            for(let j=0;j<4;j++){
+                halves[index*2+j+2]=next()>>>23;
+                faces[index+j+3]=next();
+            }
+        }
+        for(;n<cap;n++){
+            const flags=faces[7*n],isQuad=flags&2;
+            if((flags&9)!==8)break;
+            const price=(isQuad?338:181)-(n+1===count);
+            if(cost+price>budget)break;
+            cost+=price;
+            if(isQuad)lastQuad=k+1;else lastTri=n+1;
+            for(const corner of isQuad?quad:tri){
+                const key=halves[n*14+corner+2],a=pairs[key*2],b=pairs[key*2+1];
+                max=Math.max(max,key);top=Math.max(top,a);high=Math.max(high,b);
+                pos.set(xyz.subarray(a*3,a*3+3),k*3+1);
+                tints[k+1]=colors[b];
+                coords[k+1]=faces[n*7+3+[1,0,2,3][corner]];
+                k++;
+            }
+        }
+        const desc=env.indexedFacePrefix(faces.byteOffset,cap,count,budget);
+        assert.equal(desc,max|(k<<16)|(n<<25));
+        if(!n)continue;
+        assert.equal(181*n+157*(k/3-n)-(n===count),cost);
+        assert.equal(env.indexedFaceBounds(faces.byteOffset,n,pairs.byteOffset),top|(high<<16));
+        assert.equal(env.expandIndexedFaces(faces.byteOffset,n,pairs.byteOffset,xyz.byteOffset,colors.byteOffset,
+            positions.byteOffset+2,rgba.byteOffset+4,uv.byteOffset+4),lastTri|(lastQuad<<8));
+        assert.deepEqual(positions,pos);
+        assert.deepEqual(rgba,tints);
+        assert.deepEqual(uv,coords);
+        total+=k;
+    }
+    assert(total>10000);
+    faces[0]=8;halves[2]=65535;
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,1,1,179),0);
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,1,1,180),65535|(3<<16)|(1<<25));
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,65,65,65535),0);
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,2,1,65535),0);
+    return total;
+}
+
 function pixelKernels(env){
     // Exercise the native vector bodies, scalar tails and untouched padding.
     const p = m._ref_map(0x200000,0x70000,3);
@@ -544,6 +661,7 @@ try {
     }
     assert.equal(bind([row,thumb]),2,m.__semanticError);
     const blends=pixelKernels(env),samples=voiceKernel(env);
+    const linearFrames=linearVoiceKernel(env),vertices=meshKernels(env);
     assert.equal(env.resolve(cpu,0x1000,4,1),0);
     assert.equal(env.window(cpu),0);
     assert.equal(env.repeat(cpu,base,quantum,1,1,2),0);
@@ -641,7 +759,7 @@ try {
     };
     assert.equal(m._ref_window(1016*3,3,4,1016),1016*3);
     console.log(JSON.stringify({pass:true,windows:cases.length,rejected:rejected.length,
-        mappedRejected:badMapped.length,mappedMutations:bytes.length,blends,samples}));
+        mappedRejected:badMapped.length,mappedMutations:bytes.length,blends,samples,linearFrames,vertices}));
 } finally {
     m._ref_unbind();
     m._ref_destroy();

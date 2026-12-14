@@ -12,6 +12,7 @@
 #if defined(EKA2L1_DIRECT_SEMANTICS)
 #include <cpu/aot/semantic_window.h>
 #include "semantic_audio.h"
+#include "semantic_mesh.h"
 #include "semantic_pixels.h"
 #endif
 
@@ -118,7 +119,9 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
             sampleTime: Module['_eka2l1_semantic_sample_time'], chargeTime: Module['_eka2l1_semantic_charge_time'],
             clock: Module['_eka2l1_semantic_clock'], poll: Module['_eka2l1_semantic_poll'],
             expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
-            mixS8: Module['_mix_s8'],
+            mixS8: Module['_mix_s8'], mixLinearS8: Module['_mix_linear_s8'],
+            indexedFacePrefix: Module['_indexed_face_prefix'], indexedFaceBounds: Module['_indexed_face_bounds'],
+            expandIndexedFaces: Module['_expand_indexed_faces'],
             strip: Module['_get_blend_strip'](), blend: Module['_mix555'], weighted: true
         });
         const product = factory(environment);
