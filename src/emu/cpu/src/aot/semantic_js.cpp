@@ -86,12 +86,14 @@ namespace eka2l1::arm::semantic_js {
     static std::uint32_t epoch = 0, active_budget = 0, active_limit = 0;
     std::uint32_t cache_epoch() { return epoch; }
 
+    static unsigned clock_end = 0;
+    static bool sampled = false;
     static poll_clock clock_data{};
     static quantum_window *poll_window(ARMul_State *cpu) {
         if (!cpu || active != cpu || !active_proof || active_limit
             || active_budget != quantum_window::quantum || cpu->NumInstrsToExecute != quantum_window::quantum
             || records[active_proof->record_index].mapped.empty()) return nullptr;
-        return quantum_window::active;
+        return sampled ? nullptr : quantum_window::active;
     }
     const poll_clock *probe_clock(ARMul_State *cpu, std::uint32_t library) {
         auto *window = poll_window(cpu);
@@ -105,7 +107,7 @@ namespace eka2l1::arm::semantic_js {
     }
     std::uint32_t available(ARMul_State *cpu) {
         auto *window = quantum_window::active;
-        if (!window || cpu != active || !active_proof || cpu->NumInstrsToExecute != quantum_window::quantum) return 0;
+        if (!window || sampled || cpu != active || !active_proof || cpu->NumInstrsToExecute != quantum_window::quantum) return 0;
         active_limit = window->available(active_budget);
         return active_limit;
     }
@@ -115,7 +117,7 @@ namespace eka2l1::arm::semantic_js {
         // An SVC subtracts the retired prefix from DynCom's budget. A poll
         // includes these calls, so its final period can fit a shortened slice.
         // The scheduler verifies both the period and PC again on return.
-        if (!window || cpu != active || !active_proof || active_limit
+        if (!window || sampled || cpu != active || !active_proof || active_limit
             || cpu->NumInstrsToExecute > quantum_window::quantum || cpu->NumInstrsToExecute < period) return 0;
         return window->repeat(pc, period, iterations, scheduler, tick);
     }
@@ -263,6 +265,84 @@ namespace eka2l1::arm::semantic_js {
     static std::size_t slot(std::uint32_t pc) {
         return ((pc >> 1) ^ (pc >> 9)) % entries.size();
     }
+    static bool matches_snapshot(const proof &item) {
+        const auto *expected = item.snapshot.data();
+        for (const auto &span : item.code) {
+            if (std::memcmp(reinterpret_cast<const void *>(span.begin), expected, span.bytes)) return false;
+            expected += span.bytes;
+        }
+        return true;
+    }
+
+    // A presentation may occur inside a helper spanning multiple scheduler
+    // quanta. Report the position of this instruction without advancing time.
+    double position(ARMul_State *cpu, unsigned spent, bool time) {
+        const auto *window = quantum_window::active;
+        if (!cpu || active != cpu || !active_proof || !window || !window->position
+            || cpu->NumInstrsToExecute < active_budget || spent > std::max(active_budget, active_limit)) return 0;
+        return window->position(window->owner, cpu->NumInstrsToExecute - active_budget + spent, time);
+    }
+
+    // Either the active routine itself was authenticated, or an indexed
+    // caller needs an independent mapped helper covering the DLL and ROM.
+    static bool clock_mapped(ARMul_State *cpu, unsigned helper) {
+        const auto &current = records[active_proof->record_index];
+        if (!current.program)
+            return !current.mapped.empty() && current.pc == helper && cpu->Reg[15] == helper;
+        auto i = slot(helper);
+        while (entries[i]) {
+            const auto index = entries[i] - 1;
+            const auto &candidate = records[index];
+            if (candidate.pc == helper && candidate.asid == cpu->instruction_cache_asid && !candidate.mapped.empty()) {
+                const auto &item = proofs[index];
+                return item.valid && item.cpu == cpu && item.generation == cpu->trans_gen
+                    && item.mapping == mapping(cpu) && matches_snapshot(item);
+            }
+            i = (i + 1) % entries.size();
+        }
+        return false;
+    }
+
+    // Read-only services see the same clock throughout a DynCom slice.
+    // Once sampled, a dispatch cannot also reserve or repeat whole slices.
+    const poll_clock *sample_time(ARMul_State *cpu, unsigned helper, unsigned library) {
+        const auto *window = quantum_window::active;
+        if (!window || !cpu || active != cpu || !active_proof || !helper || !library || !window->clock
+            || window->pending || window->repeated || cpu->NumInstrsToExecute > quantum_window::quantum
+            || cpu->NumInstrsToExecute < active_budget || !clock_mapped(cpu, helper)
+            || !window->clock(window->owner, library, clock_data)) return nullptr;
+        sampled = true;
+        clock_data.limit = active_budget;
+        return &clock_data;
+    }
+
+    // DynCom debits the entire retired prefix at *each* SVC. Both must
+    // fit, and the second can itself end the slice. A zero result leaves
+    // the CPU unchanged so that the original instructions can still run.
+    unsigned charge_time(ARMul_State *cpu, unsigned first, unsigned second, unsigned end) {
+        if (!sampled || !cpu || active != cpu || cpu->NumInstrsToExecute < active_budget
+            || first <= clock_end || first >= second || second >= end
+            || second > active_budget || end > quantum_window::quantum) return 0;
+        const auto prefix = cpu->NumInstrsToExecute - active_budget;
+        const auto debit = 2 * prefix + first + second;
+        if (prefix + first > active_budget - second) return 0;
+        const bool stop = debit >= active_budget - second;
+        if (!stop && end > active_budget - debit) return 0;
+
+        cpu->NumInstrsToExecute -= std::min<unsigned>(debit, cpu->NumInstrsToExecute);
+        cpu->exmonitor()->clear_exclusive();
+        active_limit = 0;
+        if (stop) {
+            // Resume at the return instruction with a fresh CPU budget.
+            sampled = false;
+            clock_end = active_budget = second;
+            return 0x80000000u | second;
+        }
+        clock_end = end;
+        active_budget -= debit;
+        return active_budget;
+    }
+
     static void index_entry(std::uint32_t pc, std::uint32_t function) {
         auto i = slot(pc);
         while (entries[i]) i = (i + 1) % entries.size();
@@ -495,19 +575,15 @@ namespace eka2l1::arm::semantic_js {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
         // A service can rewrite this page in place without changing its
         // mapping. The snapshot is valid only while every byte still matches.
-        if (!found->mapped.empty()) {
-            const auto *expected = accepted->snapshot.data();
-            for (const auto &span : accepted->code) {
-                if (std::memcmp(reinterpret_cast<const void *>(span.begin), expected, span.bytes)) return 0;
-                expected += span.bytes;
-            }
-        }
+        if (!found->mapped.empty() && !matches_snapshot(*accepted)) return 0;
 #endif
         struct scope {
             scope(ARMul_State *cpu, proof *item) { active = cpu; active_proof = item; }
             ~scope() { active = nullptr; active_proof = nullptr; }
         } executing(cpu, &*accepted);
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+        clock_end = 0;
+        sampled = false;
         active_budget = budget;
         active_limit = 0;
 #else
@@ -517,6 +593,10 @@ namespace eka2l1::arm::semantic_js {
 #endif
         const auto entry_mode = cpu->TFlag;
         const auto count = found->invoke(cpu, function, budget);
+#if defined(EKA2L1_DIRECT_SEMANTICS)
+        if (clock_end && (count < clock_end || count > active_budget))
+            throw std::runtime_error("Invalid clock service boundary");
+#endif
         const bool at_entry = cpu->Reg[15] == pc;
         // Indexed code can branch indirectly. Only a retired instruction can
         // exchange modes, and the next dispatch checks the new target afresh.

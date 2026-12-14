@@ -54,6 +54,12 @@ namespace eka2l1::arm::semantic_js {
     std::uint32_t cache_epoch();
     std::uint32_t available(ARMul_State *cpu);
     struct poll_clock;
+    double position(ARMul_State *cpu, unsigned spent, bool time);
+    // Sample only an authenticated, read-only time routine. Charge SVC
+    // positions relative to the current dispatch including each SVC itself.
+    // A set high bit means resume after the second SVC in a fresh slice.
+    const poll_clock *sample_time(ARMul_State *cpu, unsigned helper, unsigned library);
+    unsigned charge_time(ARMul_State *cpu, unsigned first, unsigned second, unsigned end);
     const poll_clock *probe_clock(ARMul_State *cpu, std::uint32_t library);
     std::uint32_t reserve_poll(ARMul_State *cpu, std::uint32_t period, std::uint32_t iterations);
     std::uint32_t repeat(ARMul_State *cpu, std::uint32_t pc, std::uint32_t period,

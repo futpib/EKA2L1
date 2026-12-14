@@ -87,6 +87,10 @@ EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigne
    return (!expected||(expected==s.scheduler&&now==s.tick))?s.cap-s.paid:0u;
   },
   [](void *opaque,unsigned slots){static_cast<Slice *>(opaque)->paid+=slots;}};
+ window.position=[](void *opaque,unsigned prefix,bool time)->double{
+  const auto &s=*static_cast<Slice *>(opaque);
+  return time?s.tick:s.paid+prefix;
+ };
  window.clock=[](void *opaque,unsigned library,semantic_js::poll_clock &out){
   const auto &s=*static_cast<Slice *>(opaque);
   if(library!=s.scheduler)return false;

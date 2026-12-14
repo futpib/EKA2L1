@@ -407,6 +407,77 @@ try {
         assert.equal(m._ref_window(cap,3,7,initial),(initial||quantum)+paid);
         assert.equal(credit,paid);
     }
+    // The mapped helper may read the clock even when a whole repeated
+    // period will not fit. Charge both SVCs at the original slice prefix.
+    assert.equal(env.sampleTime(cpu,base,3),0);
+    assert.equal(env.chargeTime(cpu,10,20,30),0);
+    assert.equal(env.position(cpu,0,0),0);
+    for(const [initial,leading,first,second,end,limit] of [
+        [1000,0,10,20,30,970],
+        [1000,40,10,20,30,850],
+        [50,0,20,50,75,0],
+        [119,0,20,50,75,0x80000032],
+        [120,0,20,50,75,0x80000032],
+        [121,0,20,50,75,0],
+        [145,0,20,50,75,75],
+    ]){
+        seed();
+        let invoked=0;
+        action=(owner,budget)=>{
+            if(leading&&budget===initial)return leading;
+            invoked++;
+            assert.equal(budget,initial-leading);
+            assert.equal(env.position(owner,1,0),leading+1);
+            assert.equal(env.position(owner,0,1),7);
+            assert.equal(env.position(owner,budget+1,0),0);
+            assert.equal(env.position(owner+4,1,0),0);
+            assert.equal(env.chargeTime(owner,first,second,end),0);
+            assert.equal(env.sampleTime(owner,base,9),0);
+            assert.equal(env.sampleTime(owner,base+4,3),0);
+            assert.equal(env.sampleTime(owner+4,base,3),0);
+            const address=env.sampleTime(owner,base,3)>>>2;
+            assert(address);
+            assert.deepEqual(Array.from(w.subarray(address,address+7)),[7,1,0,0x8000,484,127,budget]);
+            assert.equal(env.window(owner),0);
+            assert.equal(env.chargeTime(owner,0,second,end),0);
+            assert.equal(env.chargeTime(owner,second,first,end),0);
+            assert.equal(env.chargeTime(owner,first,second,second),0);
+            assert.equal(env.chargeTime(owner,first,second,quantum+1),0);
+            assert.equal(env.chargeTime(owner,first,second,end)>>>0,limit);
+            if(limit)assert.equal(env.chargeTime(owner,first,second,end),0);
+            return (limit&0x7fffffff)||budget;
+        };
+        assert.equal(m._ref_window(3*quantum,3,7,initial),leading+((limit&0x7fffffff)||(initial-leading)));
+        assert.equal(invoked,1);
+    }
+    // An indexed caller needs an independently admitted mapped helper.
+    // Mutating a fragment in place must invalidate even a warm sample.
+    const helper={asid:1,pc:base+1024,mappedCode:{bytes:4,extra:[{pc:base+4100,bytes:4}],
+        sha256:createHash('sha256').update(m.HEAPU8.subarray(code*4+1024,code*4+1028))
+            .update(m.HEAPU8.subarray(code*4+4100,code*4+4104)).digest('hex')}};
+    assert.equal(bind([row,helper]),2,m.__semanticError);
+    seed();
+    action=(owner,budget)=>{
+        assert.equal(env.sampleTime(owner,helper.pc,3),0);
+        return budget;
+    };
+    assert.equal(m._ref_window(quantum,3,7,1000),1000);
+    action=(owner,budget)=>budget;
+    m._ref_register(15,helper.pc);
+    assert.equal(m._guard_run(2,1),2);
+    m._ref_register(15,base);
+    action=(owner,budget)=>{
+        w[code+1025]^=1;
+        assert.equal(env.sampleTime(owner,helper.pc,3),0);
+        w[code+1025]^=1;
+        assert(env.sampleTime(owner,helper.pc,3));
+        assert.equal(env.chargeTime(owner,10,20,30),970);
+        assert.equal(env.chargeTime(owner,40,50,60),880);
+        return 880;
+    };
+    assert.equal(m._ref_window(quantum,3,7,1000),880);
+    assert.equal(bind([linked]),1,m.__semanticError);
+    seed();
     action = (owner,budget) => budget;
     const exits = Array.from({length:25},(_,i)=>base+4*(i+1));
     for (const bad of [exits,[base],[base+2],[base+540],[base+4104],[base+4,base+4]]) {

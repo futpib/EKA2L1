@@ -48,6 +48,16 @@ EMSCRIPTEN_KEEPALIVE const eka2l1::arm::semantic_js::poll_clock *eka2l1_semantic
     static_assert(sizeof(eka2l1::arm::semantic_js::poll_clock) == 28);
     return eka2l1::arm::semantic_js::probe_clock(cpu, library);
 }
+EMSCRIPTEN_KEEPALIVE double eka2l1_semantic_position(ARMul_State *cpu, unsigned spent, unsigned time) {
+    return eka2l1::arm::semantic_js::position(cpu, spent, time != 0);
+}
+EMSCRIPTEN_KEEPALIVE const eka2l1::arm::semantic_js::poll_clock *eka2l1_semantic_sample_time(
+        ARMul_State *cpu, unsigned helper, unsigned library) {
+    return eka2l1::arm::semantic_js::sample_time(cpu, helper, library);
+}
+EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_charge_time(ARMul_State *cpu, unsigned first, unsigned second, unsigned end) {
+    return eka2l1::arm::semantic_js::charge_time(cpu, first, second, end);
+}
 EMSCRIPTEN_KEEPALIVE unsigned eka2l1_semantic_poll(ARMul_State *cpu, unsigned period, unsigned iterations) {
     return eka2l1::arm::semantic_js::reserve_poll(cpu, period, iterations);
 }
@@ -104,6 +114,8 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
         if (direct) Object.assign(environment, {
             copyText: Module['_eka2l1_semantic_copy_text'],
             continuous: true, window: Module['_eka2l1_semantic_limit'], repeat: Module['_eka2l1_semantic_repeat'],
+            position: Module['_eka2l1_semantic_position'],
+            sampleTime: Module['_eka2l1_semantic_sample_time'], chargeTime: Module['_eka2l1_semantic_charge_time'],
             clock: Module['_eka2l1_semantic_clock'], poll: Module['_eka2l1_semantic_poll'],
             expand: Module['_expand_555'], expandRows: Module['_expand_555_rows'],
             mixS8: Module['_mix_s8'],

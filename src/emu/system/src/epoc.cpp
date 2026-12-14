@@ -878,6 +878,16 @@ namespace eka2l1 {
                     sys.kern_->crr_thread()->add_ticks(admitted);
                     sys.timing_->advance_instructions(admitted);
                 }};
+                window.position = [](void *opaque, unsigned prefix, bool time) -> double {
+                    auto &sys = *static_cast<system_impl *>(opaque);
+                    if (!sys.timing_->deterministic()) return 0;
+                    if (!time) return common::benchmark::instructions.load() + prefix;
+                    // Guest time changes only after a complete CPU slice.
+                    constexpr auto quantum = arm::semantic_js::quantum_window::quantum;
+                    const auto hz = sys.timing_->get_clock_frequency_mhz();
+                    const auto retired = (prefix / quantum) * quantum;
+                    return hz ? sys.timing_->microseconds() + (sys.timing_->instruction_remainder() + retired) / hz : 0;
+                };
                 window.clock = [](void *opaque, unsigned library, arm::semantic_js::poll_clock &out) {
                     auto &sys = *static_cast<system_impl *>(opaque);
                     auto *thread = sys.kern_->crr_thread();

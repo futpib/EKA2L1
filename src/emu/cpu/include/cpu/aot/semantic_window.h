@@ -29,6 +29,7 @@ namespace eka2l1::arm::semantic_js {
         charge advance;
         quantum_window *previous;
         read_clock clock = nullptr;
+        double (*position)(void *, std::uint32_t, bool) = nullptr;
         std::uint32_t offer = 0, pending = 0;
         std::uint32_t period = 0, repeated = 0, settled = 0;
 
