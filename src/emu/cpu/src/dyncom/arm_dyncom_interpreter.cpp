@@ -3327,11 +3327,10 @@ LDM_INST : {
         ARMul_State::block_cursor ldm_cur;
 
         if (BIT(inst, 22) && !BIT(inst, 15)) {
-            for (int i = 0; i < 13; i++) {
-                if (BIT(inst, i)) {
-                    cpu->Reg[i] = cpu->ReadMemory32Block(addr, ldm_cur);
-                    addr += 4;
-                }
+            for (auto mask = inst & 0x1fffu; mask; mask &= mask - 1) {
+                const unsigned i = std::countr_zero(mask);
+                cpu->Reg[i] = cpu->ReadMemory32Block(addr, ldm_cur);
+                addr += 4;
             }
             if (BIT(inst, 13)) {
                 if (cpu->Mode == USER32MODE)
@@ -3350,26 +3349,24 @@ LDM_INST : {
                 addr += 4;
             }
         } else if (!BIT(inst, 22)) {
-            for (int i = 0; i < 16; i++) {
-                if (BIT(inst, i)) {
-                    unsigned int ret = cpu->ReadMemory32Block(addr, ldm_cur);
+            for (auto mask = inst & 0xffffu; mask; mask &= mask - 1) {
+                const unsigned i = std::countr_zero(mask);
+                unsigned int ret = cpu->ReadMemory32Block(addr, ldm_cur);
 
-                    // For armv5t, should enter thumb when bits[0] is non-zero.
-                    if (i == 15) {
-                        cpu->TFlag = ret & 0x1;
-                        ret &= 0xFFFFFFFE;
-                    }
-
-                    cpu->Reg[i] = ret;
-                    addr += 4;
+                // For armv5t, should enter thumb when bits[0] is non-zero.
+                if (i == 15) {
+                    cpu->TFlag = ret & 0x1;
+                    ret &= 0xFFFFFFFE;
                 }
+
+                cpu->Reg[i] = ret;
+                addr += 4;
             }
         } else if (BIT(inst, 22) && BIT(inst, 15)) {
-            for (int i = 0; i < 15; i++) {
-                if (BIT(inst, i)) {
-                    cpu->Reg[i] = cpu->ReadMemory32Block(addr, ldm_cur);
-                    addr += 4;
-                }
+            for (auto mask = inst & 0x7fffu; mask; mask &= mask - 1) {
+                const unsigned i = std::countr_zero(mask);
+                cpu->Reg[i] = cpu->ReadMemory32Block(addr, ldm_cur);
+                addr += 4;
             }
 
             if (cpu->CurrentModeHasSPSR()) {
@@ -4846,11 +4843,10 @@ STM_INST : {
         ARMul_State::block_cursor stm_cur;
 
         if (BIT(inst_cream->inst, 22) == 1) {
-            for (int i = 0; i < 13; i++) {
-                if (BIT(inst_cream->inst, i)) {
-                    cpu->WriteMemory32Block(addr, cpu->Reg[i], stm_cur);
-                    addr += 4;
-                }
+            for (auto mask = inst & 0x1fffu; mask; mask &= mask - 1) {
+                const unsigned i = std::countr_zero(mask);
+                cpu->WriteMemory32Block(addr, cpu->Reg[i], stm_cur);
+                addr += 4;
             }
             if (BIT(inst_cream->inst, 13)) {
                 if (cpu->Mode == USER32MODE)
@@ -4872,15 +4868,14 @@ STM_INST : {
                 cpu->WriteMemory32Block(addr, cpu->Reg[15] + 8, stm_cur);
             }
         } else {
-            for (unsigned int i = 0; i < 15; i++) {
-                if (BIT(inst_cream->inst, i)) {
-                    if (i == Rn)
-                        cpu->WriteMemory32Block(addr, old_RN, stm_cur);
-                    else
-                        cpu->WriteMemory32Block(addr, cpu->Reg[i], stm_cur);
+            for (auto mask = inst & 0x7fffu; mask; mask &= mask - 1) {
+                const unsigned i = std::countr_zero(mask);
+                if (i == Rn)
+                    cpu->WriteMemory32Block(addr, old_RN, stm_cur);
+                else
+                    cpu->WriteMemory32Block(addr, cpu->Reg[i], stm_cur);
 
-                    addr += 4;
-                }
+                addr += 4;
             }
 
             // Check PC reg

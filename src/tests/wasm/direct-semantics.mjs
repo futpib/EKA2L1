@@ -257,6 +257,36 @@ function pixelKernels(env){
     return blends;
 }
 
+// Transfer a sparse list across a page boundary. Both addressing
+// modes must visit the lowest register first, including on writeback.
+m._ref_create();
+try {
+    const code = m._ref_map(base,4096,5) >>> 2;
+    const data = m._ref_map(0x1000,8192,3) >>> 2;
+    w.set([0xe92c4021,0xe8bc4021,0xeafffffe],code);
+    const regs = [0,5,14], values = [123,456,789];
+    regs.forEach((r,i)=>m._ref_register(r,values[i]));
+    m._ref_register(12,0x2008);
+    m._ref_register(15,base);
+    const registers = () => JSON.parse(m.UTF8ToString(m._ref_snapshot())).Reg;
+    assert.equal(m._ref_run(1),1);
+    assert.equal(registers()[12],0x1ffc);
+    assert.deepEqual(Array.from(w.subarray(data+1023,data+1026)),values);
+    for(const r of regs)m._ref_register(r,0);
+    assert.equal(m._ref_run(1),1);
+    const after = registers();
+    assert.equal(after[12],0x2008);
+    assert.deepEqual(regs.map(r=>after[r]),values);
+    assert.equal(m._ref_events_size(),6*17);
+    const trace = new DataView(w.buffer,m._ref_events(),6*17);
+    for(let i=0;i<6;i++){
+        assert.equal(trace.getUint8(i*17),+(i<3));
+        assert.equal(trace.getUint32(i*17+1,true),0x1ffc+(i%3)*4);
+    }
+} finally {
+    m._ref_destroy();
+}
+
 m._ref_create();
 try {
     const code = m._ref_map(base,8192,5) >>> 2, data = m._ref_map(0x1000,4096,3);
