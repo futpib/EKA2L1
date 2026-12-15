@@ -173,6 +173,33 @@ function transformKernels(env){
     }
     result[0]=0xffffffff;
     for(const n of [0,1,2,16386])assert.equal(env.unchangedWords(n),0);
+
+    // Include full groups, a partial tail, invalid addresses and
+    // mutations at the first and last words of each group.
+    const pairs=new Uint32Array(w.buffer,env.numericWork,16384);
+    for(let i=0;i<pairs.length;i+=2){
+        pairs[i]=index+i%64;
+        pairs[i+1]=w[pairs[i]];
+    }
+    for(const n of [46,48,50,94,96,110,16384]){
+        assert.equal(env.unchangedWords(n),1);
+        for(const i of [0,2,44,46,48,92,94,n-2]){
+            if(i>=n)continue;
+            const saved=pairs[i];
+            pairs[i+1]^=1;
+            assert.equal(env.unchangedWords(n),0);
+            pairs[i+1]^=1;
+            for(const bad of [0,w.length,w.length*2,0xffffffff]){
+                pairs[i]=bad;
+                assert.equal(env.unchangedWords(n),0);
+            }
+            pairs[i]=saved;
+        }
+    }
+    // Every index is valid even when their combined upper bound
+    // reaches the first invalid index.
+    pairs.set([w.length-1,w[w.length-1],2,w[2]]);
+    assert.equal(env.unchangedWords(48),1);
 }
 
 function adpcmKernel(env){

@@ -24,8 +24,23 @@ struct pcm_phase {
 static struct {
     struct pcm_phase phases[160];
     float sinc[80 * 16 + 8];
+    // Every fourth output starts at one of 40 aligned phases. A lane
+    // may need one zero tap before or after the 80 coefficients.
+    float bank[40][81][4], max_error[40][4];
     int valid;
 } pcm_filter;
+
+// Speex can replace the coefficients in place. Check every bit before
+// reusing the folded filter, including the eight samples of padding.
+static int same_sinc(const float *sinc) {
+    v128_t diff = wasm_i32x4_splat(0);
+#pragma clang loop unroll_count(4)
+    for (unsigned i = 0; i < 80 * 16 + 8; i += 4) {
+        v128_t bits = wasm_v128_xor(wasm_v128_load(sinc + i), wasm_v128_load(pcm_filter.sinc + i));
+        diff = wasm_v128_or(diff, bits);
+    }
+    return !wasm_v128_any_true(diff);
+}
 
 static int prepare_pcm_filter(const SpeexResamplerState *st) {
     if (!st->sinc_table || st->resampler_ptr != resampler_basic_interpolate_single
@@ -34,7 +49,7 @@ static int prepare_pcm_filter(const SpeexResamplerState *st) {
         || st->samp_frac_num[0] >= 160 || st->last_sample[0] < 0
         || st->sinc_table_length < 80 * 16 + 8)
         return 0;
-    if (pcm_filter.valid && !memcmp(st->sinc_table, pcm_filter.sinc, sizeof(pcm_filter.sinc)))
+    if (pcm_filter.valid && same_sinc(st->sinc_table))
         return 1;
     for (unsigned i = 0; i < 80 * 16 + 8; ++i)
         if (!(fabsf(st->sinc_table[i]) <= 2.0f))
@@ -50,17 +65,32 @@ static int prepare_pcm_filter(const SpeexResamplerState *st) {
             float tap = 0;
             for (unsigned j = 0; j < 4; ++j) {
                 tap += sinc[j] * p->interp[j];
-                norm += (114 - k - k / 4) * fabs((double)sinc[j] * p->interp[j]);
+                norm += (115 - k - k / 4) * fabs((double)sinc[j] * p->interp[j]);
             }
             p->taps[k] = tap;
         }
         // Expand both computations into the same terms x[k] * sinc[j] *
         // interp[j]. In Speex each term passes through at most 85-k roundings
         // (1 + (80-k) + 1 + 3). Folding gives 29-k/4 (1 + 4 + 1 +
-        // (20-k/4) + 3). Their sum bounds the difference, using
+        // (20-k/4) + 3). A padded four-output group can add one
+        // rounding. Their sum bounds the difference, using
         // u/(1-85*u) < 6.25e-8 with u = 2^-24. The extra margin covers
         // rounding the bound. Multiply by max |x| for the absolute error.
         p->error = (float)(6.25e-8 * norm);
+    }
+    // For lane j the input cursor advances floor((phase + 147*j)/160)
+    // samples, either j or j-1. Start the four-wide load a sample
+    // earlier when phase < 39, then align each lane with one zero tap.
+    for (unsigned phase = 0; phase < 160; phase += 4) {
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            unsigned pos = phase + lane * 147;
+            const unsigned lead = (phase < 39) + pos / 160 - lane;
+            pcm_filter.max_error[phase / 4][lane] = pcm_filter.phases[pos % 160].error;
+            const float *taps = pcm_filter.phases[pos % 160].taps;
+            pcm_filter.bank[phase / 4][80 * (1 - lead)][lane] = 0;
+            for (unsigned k = 0; k < 80; ++k)
+                pcm_filter.bank[phase / 4][k + lead][lane] = taps[k];
+        }
     }
     pcm_filter.valid = 1;
     return 1;
@@ -71,8 +101,18 @@ static int interpolate_pcm(SpeexResamplerState *st, spx_uint32_t ch, const float
     int last = st->last_sample[ch];
     unsigned phase = st->samp_frac_num[ch];
     float peak = 0;
-    for (unsigned i = 0; i < *in_len + 79; ++i) {
-        const float x = fabsf(in[i]);
+    unsigned j = 0;
+    v128_t max4 = wasm_f32x4_splat(0);
+    for (; j + 4 <= *in_len + 79; j += 4) {
+        max4 = wasm_f32x4_max(max4, wasm_f32x4_abs(wasm_v128_load(in + j)));
+    }
+    max4 = wasm_f32x4_max(max4, wasm_i32x4_shuffle(max4, max4, 2, 3, 0, 1));
+    max4 = wasm_f32x4_max(max4, wasm_i32x4_shuffle(max4, max4, 1, 0, 3, 2));
+    peak = wasm_f32x4_extract_lane(max4, 0);
+    if (!(peak <= 16384.f))
+        return resampler_basic_interpolate_single(st, ch, in, in_len, out, out_len);
+    for (; j < *in_len + 79; ++j) {
+        const float x = fabsf(in[j]);
         // Loud blocks would require too many second evaluations.
         if (!(x <= 16384.f))
             return resampler_basic_interpolate_single(st, ch, in, in_len, out, out_len);
@@ -81,6 +121,49 @@ static int interpolate_pcm(SpeexResamplerState *st, spx_uint32_t ch, const float
     }
     unsigned count = 0;
     while (last < (int)*in_len && count < *out_len) {
+        // Preserve the history bounds even in the unused edge lanes.
+        // A short prefix reaches a phase divisible by four.
+        if (!(phase & 3) && last > 0 && (unsigned)last + 4 < *in_len && count + 4 <= *out_len) {
+            const float (*bank)[4] = pcm_filter.bank[phase / 4];
+            const float *input = in + last - (phase < 39);
+            v128_t sums[4] = {0};
+#pragma clang loop unroll(full)
+            for (unsigned i = 0; i < 81; ++i) {
+                const v128_t prod = wasm_f32x4_mul(wasm_v128_load(input + i), wasm_v128_load(bank[i]));
+                sums[i % 4] = wasm_f32x4_add(sums[i % 4], prod);
+            }
+            const v128_t samples = wasm_f32x4_add(wasm_f32x4_add(
+                wasm_f32x4_add(sums[0], sums[1]), sums[2]), sums[3]);
+            const v128_t distance = wasm_f32x4_abs(wasm_f32x4_sub(samples, wasm_f32x4_nearest(samples)));
+            const v128_t error = wasm_f32x4_mul(wasm_f32x4_splat(peak),
+                wasm_v128_load(pcm_filter.max_error[phase / 4]));
+            if (st->out_stride == 1 && wasm_i32x4_all_true(
+                    wasm_f32x4_lt(wasm_f32x4_add(distance, error), wasm_f32x4_splat(.499f)))) {
+                // Four advances of 147/160 consume three or four inputs.
+                wasm_v128_store(out + count, samples);
+                count += 4;
+                last += 3 + (phase >= 52);
+                phase = phase >= 52 ? phase - 52 : phase + 108;
+                continue;
+            }
+            float batch[4];
+            wasm_v128_store(batch, samples);
+#pragma clang loop unroll(full)
+            for (unsigned j = 0; j < 4; ++j) {
+                const struct pcm_phase *r = &pcm_filter.phases[phase];
+                float f = batch[j];
+                if (!(fabsf(f - nearbyintf(f)) + peak * r->error < .499f))
+                    f = interpolate_product_single(in + last, st->sinc_table + r->offset, 80, 16,
+                        pcm_filter.phases[phase].interp);
+                out[count++ * st->out_stride] = f;
+                phase += 147;
+                if (phase >= 160) {
+                    phase -= 160;
+                    ++last;
+                }
+            }
+            continue;
+        }
         const struct pcm_phase *p = &pcm_filter.phases[phase];
         const float *input = in + last;
         v128_t sum = wasm_f32x4_splat(0);

@@ -35,6 +35,19 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned unchanged_words(unsigned count) {
         const unsigned index = pair[0];
         return index && index < limit && *reinterpret_cast<const unsigned *>(index * 4) == pair[1];
     };
+    // The bitwise OR bounds every unsigned (index - 1) in the
+    // group. Word zero underflows. Fall back to individual checks
+    // when the bound alone cannot prove the entire group is in RAM.
+    for (; count >= 48; count -= 48, p += 48) {
+        unsigned seen = 0;
+#pragma clang loop unroll(full)
+        for (unsigned k = 0; k < 48; k += 2)
+            seen |= p[k] - 1;
+        if (seen >= limit - 1) break;
+#pragma clang loop unroll(full)
+        for (unsigned k = 0; k < 48; k += 2)
+            if (*reinterpret_cast<const unsigned *>(p[k] * 4) != p[k + 1]) return 0;
+    }
     for (; count >= 8; count -= 8, p += 8)
         if (!match(p) || !match(p + 2) || !match(p + 4) || !match(p + 6)) return 0;
     for (; count; count -= 2, p += 2)

@@ -90,6 +90,31 @@ static void check_pcm(unsigned channels) {
     speex_resampler_destroy(b);
 }
 
+// Split the 147/160 cycle across short buffers. Include the shortest
+// vector windows, padded lanes, phase wrap and a partial final group.
+static void check_fragments(void) {
+    int error = 0;
+    SpeexResamplerState *a = original_resampler_init(1, 44100, 48000, 5, &error);
+    assert(a && !error);
+    SpeexResamplerState *b = speex_resampler_init(1, 44100, 48000, 5, &error);
+    assert(b && !error);
+    short input[147], left[164], right[164];
+    for (unsigned i = 0; i < 1600; ++i) {
+        for (unsigned k = 0; k < 147; ++k)
+            input[k] = (short)(sample() >> 16) / 8;
+        unsigned n = i % 2 ? 147 : 1 + i % 17, m = n;
+        unsigned want = 1 + i % 160, got = want;
+        memset(left, 0xa5, sizeof(left));
+        memset(right, 0xa5, sizeof(right));
+        assert(!original_resampler_process_interleaved_int(a, input, &n, left, &want));
+        assert(!speex_resampler_process_interleaved_int(b, input, &m, right, &got));
+        assert(n == m && want == got && !memcmp(left, right, sizeof(left)));
+        ++total_calls;
+    }
+    original_resampler_destroy(a);
+    speex_resampler_destroy(b);
+}
+
 int main(void) {
     const unsigned rates[] = {8000, 11025, 16000, 22050, 44100, 48000};
     for (unsigned j = 0; j < 6; ++j) {
@@ -99,6 +124,7 @@ int main(void) {
     }
     check_pcm(1);
     check_pcm(2);
+    check_fragments();
     printf("Matched %u interleaved resampler calls\n", total_calls);
     return 0;
 }
