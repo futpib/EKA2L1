@@ -38,6 +38,11 @@ namespace eka2l1::epoc {
                 reset(data, stride, rows);
                 return false;
             }
+            // Large mapped panels are often completely idle while GLES
+            // supplies the visible surface. Leave the written-row history
+            // intact when the entire shadow still matches.
+            if (previous_.size() >= 65536 && compare(previous_.data(), data, previous_.size()) == 0)
+                return false;
             bool changed = false;
             for (std::size_t y = 0; y < rows; ++y) {
                 auto *previous = previous_.data() + y * stride;

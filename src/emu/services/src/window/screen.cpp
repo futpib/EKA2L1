@@ -39,6 +39,24 @@
 
 #if defined(__wasm_simd128__)
 #include <wasm_simd128.h>
+#if defined(__EMSCRIPTEN__) && defined(EKA2L1_DIRECT_SEMANTICS) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include <emscripten.h>
+
+// Use the browser's bulk byte encoder on large buffers. A complete
+// encoding is one-to-one, so equality never masks a changed pixel.
+EM_JS(int, panel_same, (const void *first, const void *second, unsigned length), {
+    // Some experimental encoders ignore the view's byte offset.
+    if (panel_same.supported === undefined)
+        panel_same.supported = typeof HEAPU8.toBase64 === "function"
+            && Uint8Array.of(0, 1).subarray(1).toBase64() === "AQ==";
+    if (!panel_same.supported) return -1;
+    const a = first >>> 0, b = second >>> 0;
+    const middle = length >>> 1;
+    if (HEAPU8[a] !== HEAPU8[b] || HEAPU8[a + middle] !== HEAPU8[b + middle]
+        || HEAPU8[a + length - 1] !== HEAPU8[b + length - 1]) return 0;
+    return +(HEAPU8.subarray(a, a + length).toBase64() === HEAPU8.subarray(b, b + length).toBase64());
+});
+#endif
 #endif
 
 namespace eka2l1::epoc {
@@ -237,6 +255,13 @@ namespace eka2l1::epoc {
         // Most of the panel is unchanged between refreshes. Compare whole
         // cache lines before falling back to the byte tail on short strides.
         const auto compare = [](const std::uint8_t *a, const std::uint8_t *b, std::size_t bytes) {
+#if defined(__EMSCRIPTEN__) && defined(EKA2L1_DIRECT_SEMANTICS) && !defined(__EMSCRIPTEN_PTHREADS__)
+            if (bytes >= 65536 && bytes <= 1024 * 1024) {
+                const auto equal = panel_same(a, b, bytes);
+                if (equal >= 0)
+                    return equal ? 0 : 1;
+            }
+#endif
             for (; bytes >= 128; bytes -= 128, a += 128, b += 128) {
                 v128_t diff = wasm_i32x4_splat(0);
 #pragma clang loop unroll(full)

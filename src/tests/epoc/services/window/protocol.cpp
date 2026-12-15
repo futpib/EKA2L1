@@ -74,3 +74,38 @@ TEST_CASE("Mapped framebuffer tracks writes without a sentinel pixel value", "[w
     REQUIRE(observer.written_rows() == std::vector<bool>{false, false});
     REQUIRE_FALSE(observer.update(pixels.data(), 8, 2));
 }
+
+TEST_CASE("An idle mapped panel needs only one comparison", "[window]") {
+    epoc::framebuffer_observer observer;
+    constexpr std::size_t stride = 480;
+    constexpr std::size_t rows = 320;
+    std::vector<std::uint8_t> pixels(stride * rows, 255);
+    observer.reset(pixels.data(), stride, rows);
+    std::size_t calls = 0;
+    auto compare = [&](const std::uint8_t *a, const std::uint8_t *b, std::size_t bytes) {
+        ++calls;
+        return std::memcmp(a, b, bytes);
+    };
+    REQUIRE_FALSE(observer.update(pixels.data(), stride, rows, compare));
+    REQUIRE(calls == 1);
+    pixels[17] = 0;
+    REQUIRE(observer.update(pixels.data(), stride, rows, compare));
+    std::vector<bool> written(rows, false);
+    written[0] = true;
+    REQUIRE(observer.written_rows() == written);
+    pixels[stride - 1] = 0;
+    pixels[stride] = 240;
+    pixels.back() = 1;
+    REQUIRE(observer.update(pixels.data(), stride, rows, compare));
+    written[1] = written[rows - 1] = true;
+    REQUIRE(observer.written_rows() == written);
+    calls = 0;
+    REQUIRE_FALSE(observer.update(pixels.data(), stride, rows, compare));
+    REQUIRE(calls == 1);
+    pixels[3 * stride + 1] = 0;
+    observer.acknowledge(pixels.data());
+    REQUIRE_FALSE(observer.update(pixels.data(), stride, rows, compare));
+    REQUIRE(observer.written_rows() == written);
+    REQUIRE_FALSE(observer.update(pixels.data(), 960, 160, compare));
+    REQUIRE(observer.written_rows() == std::vector<bool>(160, false));
+}
