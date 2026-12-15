@@ -181,6 +181,14 @@ function meshKernels(env){
     assert.equal(env.indexedFacePrefix(faces.byteOffset,1,1,180),65535|(3<<16)|(1<<25));
     assert.equal(env.indexedFacePrefix(faces.byteOffset,65,65,65535),0);
     assert.equal(env.indexedFacePrefix(faces.byteOffset,2,1,65535),0);
+    // The unused corner of a triangle must not grow the pair span.
+    // Both packed maxima are unsigned, even at an unaligned pair base.
+    faces[0]=8;
+    halves[2]=0;halves[3]=2;halves[4]=1;halves[5]=65535;
+    pairs.set([0,0,1,65534,65535,4]);
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,1,1,180),2|(3<<16)|(1<<25));
+    assert.equal(env.indexedFaceBounds(faces.byteOffset,1,pairs.byteOffset)>>>0,0xfffeffff);
+    assert.equal(env.indexedFacePrefix(faces.byteOffset,1,1,179),0);
     return total;
 }
 
