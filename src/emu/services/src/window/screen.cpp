@@ -215,7 +215,7 @@ namespace eka2l1::epoc {
             std::memmove(buffer + (line_count - y - 1) * line_pitch, pitcher, line_pitch);
         }
 
-        delete pitcher;
+        delete[] pitcher;
     }
 
     void screen::reset_dsa_depth_guess() {
