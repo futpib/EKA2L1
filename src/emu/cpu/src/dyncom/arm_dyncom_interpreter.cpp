@@ -1923,6 +1923,49 @@ static int clz(unsigned int x) {
 
 static std::uint64_t g_interp_instrs = 0;
 
+// Register saves and restores usually have one consecutive run and an
+// optional LR or PC. A single mapped page needs no per-word callbacks.
+template<bool Load>
+static DYNCOM_FORCE_INLINE bool transfer_registers(ARMul_State *cpu, std::uint32_t addr, std::uint32_t inst) {
+#if defined(EKA2L1_DIRECT_SEMANTICS) && !defined(EKA2L1_MEMORY_ACCESS_PROFILE)
+    constexpr std::uint32_t extra = Load ? 0x8000 : 0x4000;
+    const std::uint32_t mask = (inst & 0xffffu) & ~extra;
+    if (!mask || (addr & 3u) || cpu->InBigEndianMode())
+        return false;
+    // Stores of PC and the original base have special register values.
+    if (!Load && ((inst & 0x8000u) || (inst & (1u << BITS(inst, 16, 19)))))
+        return false;
+    const auto first = std::countr_zero(mask);
+    const auto run = mask >> first;
+    if (run & (run + 1))
+        return false;
+    const auto bytes = std::popcount(mask) * 4u;
+    const auto span = bytes + ((inst & extra) ? 4 : 0);
+    auto *tlb = cpu->mem_cache_;
+    if ((addr & tlb->page_mask) + span > tlb->page_mask + 1)
+        return false;
+    auto *ptr = tlb->lookup_access<Load ? prot_read : prot_write>(addr);
+    if (!ptr)
+        return false;
+    if constexpr (Load) {
+        std::memcpy(cpu->Reg.data() + first, ptr, bytes);
+        if (inst & extra) {
+            std::uint32_t pc;
+            std::memcpy(&pc, ptr + bytes, 4);
+            cpu->TFlag = pc & 1;
+            cpu->Reg[15] = pc & ~1u;
+        }
+    } else {
+        std::memcpy(ptr, cpu->Reg.data() + first, bytes);
+        if (inst & extra)
+            std::memcpy(ptr + bytes, cpu->Reg.data() + 14, 4);
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
 static bool aot_modules_instantiated = false;
 
 template<bool Instrumented, bool Watchdog = false>
@@ -3354,7 +3397,7 @@ LDM_INST : {
 
                 addr += 4;
             }
-        } else if (!BIT(inst, 22)) {
+        } else if (!BIT(inst, 22) && !transfer_registers<true>(cpu, addr, inst)) {
             for (auto mask = inst & 0xffffu; mask; mask &= mask - 1) {
                 const unsigned i = std::countr_zero(mask);
                 unsigned int ret = cpu->ReadMemory32Block(addr, ldm_cur);
@@ -4873,7 +4916,7 @@ STM_INST : {
             if (BIT(inst_cream->inst, 15)) {
                 cpu->WriteMemory32Block(addr, cpu->Reg[15] + 8, stm_cur);
             }
-        } else {
+        } else if (!transfer_registers<false>(cpu, addr, inst)) {
             for (auto mask = inst & 0x7fffu; mask; mask &= mask - 1) {
                 const unsigned i = std::countr_zero(mask);
                 if (i == Rn)

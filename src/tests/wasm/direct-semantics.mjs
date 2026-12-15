@@ -433,6 +433,45 @@ function pixelKernels(env){
     return blends;
 }
 
+// Exercise PUSH and POP with both callbacks and a warm TLB. End the save
+// before, at and across the page boundary. Return to both ARM and Thumb.
+for (const cached of [0,1]) for (const mask of [0x10,0x1f0,0xfff,0x125])
+for (const link of [-1,0,1]) for (const sp of [0x1ffc,0x2000,0x2004]) {
+    m._ref_create();
+    try {
+        const code = m._ref_map(base,4096,5) >>> 2;
+        const data = m._ref_map(0x1000,8192,3) >>> 2;
+        w.set([0xe92d0000|mask|(link<0?0:0x4000),0xe8bd0000|mask|(link<0?0:0x8000),0xeafffffe],code);
+        const regs = Array.from({length:12},(_,i)=>i).filter(i=>mask&(1<<i));
+        const values = regs.map(i=>0xfedc1000+i);
+        regs.forEach((r,i)=>m._ref_register(r,values[i]));
+        if(link>=0)values.push(base+0x100+link);
+        m._ref_register(13,sp);
+        m._ref_register(14,base+0x100+link);
+        m._ref_register(15,base);
+        m._ref_enable_tlb(cached);
+        const first = sp-values.length*4, offset = data+(first-0x1000)/4;
+        const state = () => JSON.parse(m.UTF8ToString(m._ref_snapshot()));
+        assert.equal(m._ref_run(1),1);
+        assert.equal(state().Reg[13],first);
+        assert.deepEqual(Array.from(w.subarray(offset,offset+values.length)),values);
+        assert.equal(w[offset-1],0);
+        assert.equal(w[offset+values.length],0);
+        for(const r of regs)m._ref_register(r,0);
+        m._ref_register(14,0);
+        assert.equal(m._ref_run(1),1);
+        const after = state();
+        assert.equal(after.Reg[13],sp);
+        assert.equal(after.Reg[14],0);
+        assert.equal(after.Reg[15],base+(link<0?8:0x100));
+        assert.equal(after.TFlag,+(link===1));
+        assert.deepEqual(regs.map(r=>after.Reg[r]),values.slice(0,regs.length));
+        assert.equal(m._ref_events_size(),cached?0:2*values.length*17);
+    } finally {
+        m._ref_destroy();
+    }
+}
+
 // Transfer a sparse list across a page boundary. Both addressing
 // modes must visit the lowest register first, including on writeback.
 m._ref_create();
