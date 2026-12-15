@@ -162,6 +162,7 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
             mixS8: Module['_mix_s8'], mixLinearS8: Module['_mix_linear_s8'],
             indexedFacePrefix: Module['_indexed_face_prefix'], indexedFaceBounds: Module['_indexed_face_bounds'],
             expandIndexedFaces: Module['_expand_indexed_faces'],
+            projectAffineQ12: Module['_project_affine_q12'],
             multiplyAffineQ12: Module['_multiply_affine_q12'], composePoseQ12: Module['_compose_pose_q12'],
             skinPositionsQ12: Module['_skin_positions_q12'], decodeAdpcmPairs: Module['_decode_adpcm_pairs'],
             numericWork: Module['_semantic_numeric_work'](), unchangedWords: Module['_unchanged_words'],

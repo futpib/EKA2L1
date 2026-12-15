@@ -62,22 +62,54 @@ extern "C" EMSCRIPTEN_KEEPALIVE double mix_linear_s8(const signed char *src, uns
         const auto increments = wasm_i16x8_mul(wasm_i16x8_make(0, 1, 2, 3, 4, 5, 6, 7), wasm_i16x8_splat(step));
         const auto volume = wasm_i16x8_splat(gain);
         const auto next = wasm_i8x16_make(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
-        for (; j + 8 <= count; j += 8, phase += 8 * step) {
-            if (((phase + 8 * step) >> 12) >= remaining || ((phase + 7 * step) >> 12) + 1 >= length)
-                break;
-            const unsigned first = phase >> 12;
-            const unsigned start = first < length - 16 ? first : length - 16;
-            const auto cursor = wasm_i16x8_add(increments, wasm_i16x8_splat(phase & 4095));
-            const auto offsets = wasm_i16x8_add(wasm_u16x8_shr(cursor, 12), wasm_i16x8_splat(first - start));
+        const auto interpolate = [&](v128_t source, v128_t cursor) {
+            const auto offsets = wasm_u16x8_shr(cursor, 12);
             const auto indices = wasm_i8x16_shuffle(offsets, offsets, 0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14);
-            const auto bytes = wasm_i8x16_swizzle(wasm_v128_load(src + start), wasm_i8x16_add(indices, next));
+            const auto bytes = wasm_i8x16_swizzle(source, wasm_i8x16_add(indices, next));
             const auto a = wasm_i16x8_extend_low_i8x16(bytes);
             const auto delta = wasm_i16x8_sub(wasm_i16x8_extend_high_i8x16(bytes), a);
             const auto fraction = wasm_v128_and(cursor, wasm_i16x8_splat(4095));
             const auto lo = wasm_i32x4_shr(wasm_i32x4_extmul_low_i16x8(delta, fraction), 12);
             const auto hi = wasm_i32x4_shr(wasm_i32x4_extmul_high_i16x8(delta, fraction), 12);
             const auto sample = wasm_i16x8_add(a, wasm_i16x8_narrow_i32x4(lo, hi));
-            auto output = wasm_i16x8_mul(sample, volume);
+            return wasm_i16x8_mul(sample, volume);
+        };
+        // With 31 advances of at most 1849, even phase 4095 stays
+        // below sample 15. The interpolation pair fits in one load.
+        // Reserve the maximum price for a wholly admitted prefix.
+        const unsigned span = count & ~31u;
+        if (mix && step <= 1849 && span && budget >= span * 53
+            && ((phase + span * step) >> 12) < remaining && ((phase + (span - 1) * step) >> 12) + 1 < length) {
+            const auto advance = wasm_i16x8_splat(8 * step);
+            for (; j < span; j += 32, phase += 32 * step) {
+                const unsigned start = (phase >> 12) < length - 16 ? phase >> 12 : length - 16;
+                auto cursor = wasm_i16x8_add(increments, wasm_i16x8_splat(phase - (start << 12)));
+                const auto source = wasm_v128_load(src + start);
+                #pragma clang loop unroll(full)
+                for (unsigned k = 0; k < 32; k += 8) {
+                    const auto value = interpolate(source, cursor);
+                    const auto old = wasm_v128_load(dest + j + k);
+                    const auto wrapped = wasm_i16x8_add(old, value);
+                    const auto output = wasm_i16x8_add_sat(old, value);
+                    if (wasm_v128_any_true(wasm_v128_xor(wrapped, output))) {
+                        const unsigned positive = __builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_gt(output, wrapped)));
+                        const unsigned negative = __builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_lt(output, wrapped)));
+                        clips += positive + negative;
+                        spent += 4 * positive + 7 * negative;
+                    }
+                    wasm_v128_store(dest + j + k, output);
+                    cursor = wasm_i16x8_add(cursor, advance);
+                }
+            }
+            spent += span * 46;
+        }
+        for (; j + 8 <= count; j += 8, phase += 8 * step) {
+            if (((phase + 8 * step) >> 12) >= remaining || ((phase + 7 * step) >> 12) + 1 >= length)
+                break;
+            const unsigned first = phase >> 12;
+            const unsigned start = first < length - 16 ? first : length - 16;
+            const auto cursor = wasm_i16x8_add(increments, wasm_i16x8_splat(phase - (start << 12)));
+            auto output = interpolate(wasm_v128_load(src + start), cursor);
             unsigned price = 8 * 37, clipped = 0;
             if (mix) {
                 // The interpolated byte times this gain fits signed 16 bits.

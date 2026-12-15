@@ -106,6 +106,21 @@ function linearVoiceKernel(env){
             assert.deepEqual(dest,expected);
         }
     }
+    // Thirty-two interpolated samples just fit at step 1849 and the
+    // maximum phase. Cross every group boundary and both clamp directions.
+    for(const step of [0,1296,1849,1850])for(const n of [31,32,33,63,64,65]){
+        for(const extra of [-1,0,1])for(const fill of [-128,127]){
+            const budget=(n&~31)*53+extra,limit=step===1849&&n===32?16:32;
+            const gain=256,price=fill<0?53:50;
+            src.fill(fill,0,limit);dest.fill(fill<0?-32766:32766);
+            const expected=dest.slice();
+            const done=Math.max(0,Math.min(n,Math.floor(budget/price)));
+            expected.fill(fill<0?-32768:32767,1,1+done);
+            const result=env.mixLinearS8(src.byteOffset,limit,dest.byteOffset+2,n,limit,4095,step,gain,1,Math.max(0,budget));
+            assert.equal(result,(done*price*8192+done)*8192+done);
+            assert.deepEqual(dest,expected);
+        }
+    }
     const before=dest.slice();
     for(const [count,length,phase,step,budget] of [
         [4097,100,0,1,100],[8,1,0,1,100],[8,100,4096,1,100],[8,100,0,61441,100],[8,100,0,4096,45],
@@ -115,6 +130,56 @@ function linearVoiceKernel(env){
     }
     assert(frames>100000&&positive&&negative);
     return frames;
+}
+
+function projectionKernel(env){
+    // Include input, output and sentinel words in the comparison. A
+    // rejected span must not alter any byte of the caller's scratch.
+    const p=m._ref_map(0x4a0000,0x1000,3);
+    const data=new Uint32Array(w.buffer,p+4,104);
+    const ptr=i=>data.byteOffset+i*4;
+    const run=()=>env.projectAffineQ12(...[0,12,24,29,44,59,74,89].map(ptr));
+    let seed=991;
+    const random=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(let trial=0;trial<1024;trial++){
+        for(let i=0;i<data.length;i++)data[i]=random();
+        for(let i=0;i<9;i++){
+            data[i]=trial%3===0?i%4===0?4096:0:(random()&65535)-32768;
+            data[12+i]=(random()&16383)-8192;
+        }
+        for(let k=0;k<3;k++){
+            data[9+k]=data[21+k]+(random()&65535)-32768;
+            data[24+k]=(random()&2097151)-1048576;
+        }
+        if(trial%11===1){
+            data[9]=data[21]-32768;data[10]=data[22]+32767;
+            data[12]=-8192;data[13]=8191;data[24]=-1048576;data[25]=1048575;
+        }
+        const expected=data.slice();
+        for(let col=0;col<12;col+=3){
+            const point=col===9,shift=point?8:10;
+            for(let k=0;k<3;k++)expected[29+col+k]=data[col+k]-(point?data[21+k]:0);
+            for(let row=0;row<3;row++){
+                let sum=0;
+                for(let k=0;k<3;k++)sum+=(expected[29+col+k]|0)*(data[12+row*3+k]|0);
+                const value=Math.floor(sum/(point?16:4));
+                const clip=Math.floor(value*(data[24+(row+1)%3]|0)/64);
+                const i=col+row;
+                expected[44+i]=value;expected[59+i]=clip;
+                expected[74+i]=value>>shift;expected[89+i]=clip>>shift;
+            }
+        }
+        assert.equal(run(),1);
+        assert.deepEqual(data,expected);
+    }
+    for(const [offset,n,limit] of [[0,9,32768],[9,3,32768],[12,9,8192],[24,3,1048576]]){
+        for(let i=0;i<n;i++)for(const v of [-limit-1,limit]){
+            data.fill(0);data.fill(0x12345678,27);
+            data[offset+i]=v;
+            const before=data.slice();
+            assert.equal(run(),0);assert.deepEqual(data,before);
+        }
+    }
 }
 
 function transformKernels(env){
@@ -850,7 +915,7 @@ try {
     assert.equal(bind([row,thumb]),2,m.__semanticError);
     const blends=pixelKernels(env),samples=voiceKernel(env);
     const linearFrames=linearVoiceKernel(env),vertices=meshKernels(env);
-    transformKernels(env);adpcmKernel(env);
+    transformKernels(env);projectionKernel(env);adpcmKernel(env);
     assert.equal(env.resolve(cpu,0x1000,4,1),0);
     assert.equal(env.window(cpu),0);
     assert.equal(env.repeat(cpu,base,quantum,1,1,2),0);

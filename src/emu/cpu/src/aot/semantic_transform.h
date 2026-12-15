@@ -75,6 +75,77 @@ extern "C" EMSCRIPTEN_KEEPALIVE void compose_pose_q12(unsigned *rotation, unsign
     transform.store(translation, transform.point(p));
 }
 
+// Multiply four packed XYZ columns by a camera basis. The caller keeps
+// the translated input and both precisions of the eye and clip matrices.
+// All output spans are disjoint. Reject wide products before any write.
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned project_affine_q12(const unsigned *source,
+    const unsigned *basis, const unsigned *scale, unsigned *local, unsigned *eye,
+    unsigned *clip, unsigned *view_q12, unsigned *clip_q12) {
+    const auto load3 = [](const unsigned *p) {
+        return wasm_v128_load32_lane(p + 2, wasm_v128_load64_zero(p), 2);
+    };
+    const auto outside = [](v128_t v, unsigned limit) {
+        return wasm_v128_any_true(wasm_u32x4_ge(wasm_i32x4_add(v, wasm_i32x4_splat(limit)),
+            wasm_i32x4_splat(2 * limit)));
+    };
+    const auto a = wasm_v128_load(source);
+    const auto b = wasm_v128_load(source + 4);
+    const auto c = wasm_v128_load(source + 8);
+    const auto relative = wasm_i32x4_sub(c, wasm_v128_load(basis + 8));
+    const auto d = wasm_i32x4_shuffle(c, relative, 0, 5, 6, 7);
+    const auto row0 = wasm_v128_load(basis);
+    const auto row1 = wasm_v128_load(basis + 3);
+    const auto row2 = load3(basis + 6);
+    const auto factors = load3(scale);
+    // Three signed 16 by 14 bit products fit in one signed word.
+    if (outside(wasm_i32x4_min(a, wasm_i32x4_min(b, d)), 32768)
+        || outside(wasm_i32x4_max(a, wasm_i32x4_max(b, d)), 32768)
+        || outside(wasm_i32x4_min(row0, wasm_i32x4_min(row1, row2)), 8192)
+        || outside(wasm_i32x4_max(row0, wasm_i32x4_max(row1, row2)), 8192)
+        || outside(factors, 1048576)) return 0;
+
+    wasm_v128_store(local, a);
+    wasm_v128_store(local + 4, b);
+    wasm_v128_store(local + 8, d);
+    const auto xy = wasm_i32x4_shuffle(row0, row1, 0, 4, 1, 5);
+    const auto zz = wasm_i32x4_shuffle(row0, row1, 2, 6, 2, 6);
+    const auto x = wasm_i32x4_shuffle(xy, row2, 0, 1, 4, 7);
+    const auto y = wasm_i32x4_shuffle(xy, row2, 2, 3, 5, 7);
+    const auto z = wasm_i32x4_shuffle(zz, row2, 0, 1, 6, 7);
+    // The focal factors arrive in Z, X, Y order.
+    const auto focal = wasm_i32x4_shuffle(factors, factors, 1, 2, 0, 3);
+    const bool unit = wasm_i32x4_all_true(wasm_i32x4_eq(a, wasm_i32x4_make(4096, 0, 0, 0)))
+        && wasm_i32x4_all_true(wasm_i32x4_eq(b, wasm_i32x4_make(4096, 0, 0, 0))) && source[8] == 4096;
+    #pragma clang loop unroll(full)
+    for (unsigned i = 0; i < 12; i += 3) {
+        const bool point = i == 9;
+        v128_t value;
+        if (!point && unit) {
+            value = wasm_i32x4_shl(i == 0 ? x : i == 3 ? y : z, 10);
+        } else {
+            const auto u = wasm_i32x4_mul(x, wasm_v128_load32_splat(local + i));
+            const auto v = wasm_i32x4_mul(y, wasm_v128_load32_splat(local + i + 1));
+            const auto w = wasm_i32x4_mul(z, wasm_v128_load32_splat(local + i + 2));
+            value = wasm_i32x4_shr(wasm_i32x4_add(u, wasm_i32x4_add(v, w)), point ? 4 : 2);
+        }
+        // Split before the multiply so that the six fractional bits
+        // contribute the exact carry, even for a negative coefficient.
+        const auto whole = wasm_i32x4_mul(wasm_i32x4_shr(value, 6), focal);
+        const auto part = wasm_i32x4_mul(wasm_v128_and(value, wasm_i32x4_splat(63)), focal);
+        const auto projected = wasm_i32x4_add(whole, wasm_i32x4_shr(part, 6));
+        const auto store = [i, point](unsigned *out, v128_t v) {
+            // The following column overwrites lane four except at the end.
+            if (point) affine_q12::store(out + i, v);
+            else wasm_v128_store(out + i, v);
+        };
+        store(eye, value);
+        store(clip, projected);
+        store(view_q12, wasm_i32x4_shr(value, point ? 8 : 10));
+        store(clip_q12, wasm_i32x4_shr(projected, point ? 8 : 10));
+    }
+    return 1;
+}
+
 // Scatter a prefix of rigid or two-influence positions to 16-bit XYZ
 // triples. The caller maps the streams, places the admitted destination
 // pages at word 20, and identifies the stack range that cannot alias an

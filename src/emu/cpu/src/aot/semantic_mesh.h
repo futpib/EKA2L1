@@ -61,26 +61,38 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned expand_indexed_faces(const unsigned *fa
     unsigned short *positions, unsigned *rgba, unsigned *uv) {
     unsigned tri = 0, quad = 0, written = 0;
     for (unsigned i = 0; i < count; ++i, face += 7) {
-        auto emit = [&](unsigned corner, unsigned coord) {
+        auto emit = [&](unsigned corner) {
             const auto *pair = pairs + 2 * face_index(face, corner);
             __builtin_memcpy(positions, xyz + 3 * pair[0], 6);
             positions += 3;
             *rgba++ = colors[pair[1]];
-            *uv++ = face[3 + coord];
         };
-        emit(0, 1);
-        emit(2, 2);
+        emit(0);
+        emit(2);
+        __builtin_memcpy(uv, face + 4, 8);
         if (face[0] & 2) {
-            emit(3, 3);
-            emit(3, 3);
-            emit(1, 0);
-            emit(0, 1);
+            // The second triangle repeats two emitted vertices.
+            emit(3);
+            __builtin_memcpy(positions, positions - 3, 6);
+            rgba[0] = rgba[-1];
+            positions += 3;
+            ++rgba;
+            emit(1);
+            __builtin_memcpy(positions, positions - 15, 6);
+            rgba[0] = rgba[-5];
+            positions += 3;
+            ++rgba;
             quad = written + 1;
             written += 6;
+            uv[2] = uv[3] = face[6];
+            __builtin_memcpy(uv + 4, face + 3, 8);
+            uv += 6;
         } else {
-            emit(1, 0);
+            emit(1);
             tri = i + 1;
             written += 3;
+            uv[2] = face[3];
+            uv += 3;
         }
     }
     // Return one-based indices for the last triangle and the first
