@@ -149,6 +149,7 @@ namespace eka2l1::arm::semantic_js {
             add(reinterpret_cast<std::uintptr_t>(program.thumb_starts.data()), program.thumb_starts.capacity());
         }
         add(reinterpret_cast<std::uintptr_t>(entries.data()), sizeof(entries));
+        add(reinterpret_cast<std::uintptr_t>(dispatch_pages), sizeof(dispatch_pages));
         add(reinterpret_cast<std::uintptr_t>(text_page.data()), text_page.size());
         add(reinterpret_cast<std::uintptr_t>(&clock_data), sizeof(clock_data));
 #endif
@@ -203,6 +204,7 @@ namespace eka2l1::arm::semantic_js {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
         programs = {};
         entries.fill(0);
+        std::memset(dispatch_pages, 0, sizeof(dispatch_pages));
         ++epoch;
 #endif
         records.clear();
@@ -348,6 +350,7 @@ namespace eka2l1::arm::semantic_js {
         auto i = slot(pc);
         while (entries[i]) i = (i + 1) % entries.size();
         entries[i] = static_cast<std::uint8_t>(function + 1);
+        page_mask(pc) |= 1u << (records[function].asid & 7);
     }
     bool bind_mapped(std::uint32_t asid, std::uint32_t pc, std::uint32_t bytes, const std::uint8_t *sha256,
             std::uint32_t function, executor invoke, bool diagnostics, const mapped_span *extra, std::size_t extra_count,
@@ -418,6 +421,11 @@ namespace eka2l1::arm::semantic_js {
             if (!install_record(thumb_starts ? 262144u : 131072u, asid, pc, function, sources, count, invoke, diagnostics, true, nullptr, 0, false)) return false;
             *available = std::move(index);
             records.back().program = &*available;
+            // Both ARM and Thumb indices cover the same byte range.
+            // Use a wide end point for a program reaching the last page.
+            const auto end_pc = std::uint64_t(pc) + extent * 4;
+            for (std::uint64_t page = pc & ~4095u; page < end_pc; page += 4096)
+                page_mask(static_cast<std::uint32_t>(page)) |= 1u << (asid & 7);
         } else {
             if (indexed_function(asid, pc, thumb) != function_bit || !install(asid, pc, function, sources, count, invoke, diagnostics, true,
                     exits, exit_count, thumb)) return false;

@@ -2656,7 +2656,8 @@ DISPATCH : {
 
 #if defined(EKA2L1_DIRECT_SEMANTICS)
     if constexpr (!Watchdog && !Instrumented) {
-        if (eka2l1::arm::semantic_js::dispatch(cpu, num_instrs)) {
+        if (eka2l1::arm::semantic_js::may_dispatch(cpu->instruction_cache_asid, cpu->Reg[15])
+            && eka2l1::arm::semantic_js::dispatch(cpu, num_instrs)) {
             link = nullptr;
             goto DISPATCH;
         }

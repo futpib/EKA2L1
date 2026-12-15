@@ -283,6 +283,22 @@ try {
         m._ref_clear_code();
     }
     const thumb = {pc:base+14,asid:1,thumb:true,words:[0xe7fe],sources:[{pc:base+12,words:[words[3]]}]};
+    // Start in the final word of a page. Both the ARM and Thumb entry
+    // are on the following page, away from the start of the program.
+    const crossPage = {
+        asid:1,pc:base+4092,words:[w[code+1023]],
+        sources:[{pc:base+4092,words:[w[code+1023],w[code+1024]]}],
+        starts:Uint8Array.of(0,1),thumbStarts:Uint8Array.of(0,0,0,1)
+    };
+    assert.equal(bind([crossPage]),1,m.__semanticError);
+    action = (owner,budget)=>budget;
+    seed(base+4096);
+    assert.equal(m._ref_run(1),1);
+    assert.equal(hits,1);
+    seed(base+4098);
+    assert.equal(m._ref_run(1),1);
+    assert.equal(hits,2);
+
     // All the records collide in the dispatch table. Reach the last one
     // through its own address space, then miss at the end of the chain.
     const services = Array.from({length:25},(_,i)=>({...row,starts:undefined,asid:i+1}));

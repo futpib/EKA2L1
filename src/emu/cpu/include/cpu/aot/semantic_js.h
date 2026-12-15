@@ -6,6 +6,17 @@ struct ARMul_State;
 namespace eka2l1::arm::semantic_js {
     inline constexpr std::uint32_t function_bit = 0x40000000u;
 #if defined(EKA2L1_DIRECT_SEMANTICS)
+    // A negative lookup skips the dispatcher on unrelated code pages.
+    // A collision always falls through to the exact ASID, mode, entry
+    // and source checks. Eight address spaces share each byte.
+    inline std::uint8_t dispatch_pages[8192]{};
+    inline std::uint8_t &page_mask(std::uint32_t pc) {
+        return dispatch_pages[(pc >> 12) & (sizeof(dispatch_pages) - 1)];
+    }
+    inline bool may_dispatch(std::uint32_t asid, std::uint32_t pc) {
+        return page_mask(pc) & (1u << (asid & 7));
+    }
+
     // Allow the standalone registry to cover both phone services and
     // application code. Counted registries keep their original bound.
     inline constexpr std::size_t entry_limit = 24;
