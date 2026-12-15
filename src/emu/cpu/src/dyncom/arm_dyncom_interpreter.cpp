@@ -1961,9 +1961,9 @@ static unsigned InterpreterMainLoopImpl(ARMul_State *cpu, std::uint32_t &num_ins
 #define INC_PC(l) ptr += (((sizeof(arm_inst) + l + 7) >> 3) << 3)
 #define INC_PC_STUB ptr += (((sizeof(arm_inst) + 7) >> 3) << 3)
 
-// GCC and Clang have a C++ extension to support a lookup table of labels. Otherwise, fallback to a
-// clunky switch statement.
-#if defined __GNUC__ || defined __clang__
+// Native GCC and Clang can branch to the label directly. Wasm can
+// index a br_table by opcode, avoiding an extra load from linear memory.
+#if (defined __GNUC__ || defined __clang__) && !defined(__wasm__)
 #define GOTO_NEXT_INST                         \
     if ((Watchdog ? !cpu->NumInstrsToExecute : num_instrs >= cpu->NumInstrsToExecute)) \
         goto END;                              \
@@ -1972,7 +1972,8 @@ static unsigned InterpreterMainLoopImpl(ARMul_State *cpu, std::uint32_t &num_ins
     if constexpr (Instrumented) if (eka2l1::common::guest_profile::enabled) guest_profile_instruction(cpu, cpu->Reg[15], inst_base->idx, 0); \
     goto *InstLabel[inst_base->idx]
 #else
-#define GOTO_NEXT_INST                         \
+#define GOTO_NEXT_INST goto NEXT_INST
+#define DYNCOM_SWITCH_DISPATCH                 \
     if ((Watchdog ? !cpu->NumInstrsToExecute : num_instrs >= cpu->NumInstrsToExecute)) \
         goto END;                              \
     if constexpr (!Watchdog) num_instrs++;                              \
@@ -2413,9 +2414,7 @@ static unsigned InterpreterMainLoopImpl(ARMul_State *cpu, std::uint32_t &num_ins
 
 #define PC (cpu->Reg[15])
 
-// GCC and Clang have a C++ extension to support a lookup table of labels. Otherwise, fallback
-// to a clunky switch statement.
-#if defined __GNUC__ || defined __clang__
+#ifndef DYNCOM_SWITCH_DISPATCH
     void *InstLabel[] = { &&VMLA_INST,
         &&VMLS_INST,
         &&VNMLA_INST,
@@ -2641,6 +2640,13 @@ static unsigned InterpreterMainLoopImpl(ARMul_State *cpu, std::uint32_t &num_ins
     std::uint32_t link_gen = 0;
 
     LOAD_NZCVT;
+#ifdef DYNCOM_SWITCH_DISPATCH
+    // Share the switch across all handlers, including synthetic opcodes.
+    goto DISPATCH;
+NEXT_INST:
+    DYNCOM_SWITCH_DISPATCH;
+    goto END;
+#endif
 DISPATCH : {
     if constexpr (Watchdog) if (eka2l1::arm::aot::watchdog::requested()) goto END;
     if (!cpu->NirqSig) {
