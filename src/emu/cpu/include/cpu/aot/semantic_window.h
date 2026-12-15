@@ -18,7 +18,9 @@ namespace eka2l1::arm::semantic_js {
         // A layer or resource decode can fill several hundred quanta.
         // Still stop before the scheduler's next timer or thread deadline.
         static constexpr std::uint32_t cap = 1u << 22;
-        using bound = std::uint32_t (*)(void *, std::uint32_t, std::uint32_t);
+        // The final argument reserves a fresh slice on the current thread.
+        // A timer only has to stay clear of the work actually admitted.
+        using bound = std::uint32_t (*)(void *, std::uint32_t, std::uint32_t, std::uint32_t);
         using charge = void (*)(void *, std::uint32_t);
         using read_clock = bool (*)(void *, std::uint32_t, poll_clock &);
 
@@ -47,9 +49,9 @@ namespace eka2l1::arm::semantic_js {
         bool probe(std::uint32_t pc, std::uint32_t library, poll_clock &out) {
             if (!clock || !library || start_pc != pc || pending || settled || repeated) return false;
             offer = 0;
-            const auto bound = std::min(cap, limit(owner, 0, 0));
-            if (bound <= quantum || !clock(owner, library, out)) return false;
-            out.limit = offer = bound - quantum;
+            const auto bound = std::min(cap - quantum, limit(owner, 0, 0, quantum));
+            if (!bound || !clock(owner, library, out)) return false;
+            out.limit = offer = bound;
             return true;
         }
 
@@ -62,7 +64,7 @@ namespace eka2l1::arm::semantic_js {
 
         std::uint32_t available(std::uint32_t remaining) const {
             if (!remaining || remaining > quantum || pending || repeated || settled >= cap) return 0;
-            const auto whole = std::min(limit(owner, 0, 0), cap - settled) / quantum;
+            const auto whole = std::min(limit(owner, 0, 0, 0), cap - settled) / quantum;
             return whole < 2 ? 0 : (whole - 1) * quantum + remaining;
         }
 
@@ -82,7 +84,7 @@ namespace eka2l1::arm::semantic_js {
         std::uint32_t repeat(std::uint32_t pc, std::uint32_t length, std::uint32_t iterations,
                 std::uint32_t scheduler, std::uint32_t tick) {
             if (!scheduler || start_pc != pc || pending || settled || repeated || !length || length > quantum || !iterations) return 0;
-            const auto maximum = std::min(cap, limit(owner, scheduler, tick)) / length;
+            const auto maximum = std::min(cap, limit(owner, scheduler, tick, 0)) / length;
             if (maximum <= 1) return 0;
             const auto extra = std::min(maximum - 1, iterations);
             period = length;

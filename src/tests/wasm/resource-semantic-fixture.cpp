@@ -79,12 +79,16 @@ EMSCRIPTEN_KEEPALIVE int ref_bind(int diagnostics){return eka2l1_semantic_config
 EMSCRIPTEN_KEEPALIVE void ref_unbind(){semantic_js::reset();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return semantic_js::cache_epoch();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
-EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigned tick,unsigned initial){
- struct Slice {unsigned cap,scheduler,tick,paid;} slice{cap,scheduler,tick,0};
+EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigned tick,unsigned initial,unsigned timer){
+ struct Slice {unsigned cap,scheduler,tick,paid,timer;} slice{cap,scheduler,tick,0,timer};
  semantic_js::quantum_window window{&slice,ref_state()->Reg[15],
-  [](void *opaque,unsigned expected,unsigned now){
+  [](void *opaque,unsigned expected,unsigned now,unsigned reserve){
    const auto &s=*static_cast<Slice *>(opaque);
-   return (!expected||(expected==s.scheduler&&now==s.tick))?s.cap-s.paid:0u;
+   if(expected&&(expected!=s.scheduler||now!=s.tick))return 0u;
+   if(s.cap<=s.paid||reserve>=s.cap-s.paid)return 0u;
+   const unsigned room=s.cap-s.paid-reserve;
+   if(!s.timer)return room;
+   return s.timer<=s.paid?0u:std::min(room,s.timer-s.paid);
   },
   [](void *opaque,unsigned slots){static_cast<Slice *>(opaque)->paid+=slots;}};
  window.position=[](void *opaque,unsigned prefix,bool time)->double{

@@ -550,9 +550,14 @@ try {
         assert.equal(env.poll(owner,1000,8),0);
         return credit;
     };
-    for(const [cap,initial,paid] of [[quantum,0,0],[quantum+3100,0,3000],[quantum+3100,quantum-1,0]]){
+    // A timer can fire after the resumed slice. The thread itself must
+    // have a whole quantum left after the poll.
+    for(const [cap,initial,timer,paid] of [
+        [quantum,0,0,0], [quantum+3100,0,0,3000], [quantum+3100,quantum-1,0,0],
+        [quantum*2,0,3100,3000], [quantum+3100,0,quantum*2,3000], [quantum,0,3100,0]
+    ]){
         credit=0;seed();
-        assert.equal(m._ref_window(cap,3,7,initial),(initial||quantum)+paid);
+        assert.equal(m._ref_window(cap,3,7,initial,timer),(initial||quantum)+paid);
         assert.equal(credit,paid);
     }
     // The mapped helper may read the clock even when a whole repeated

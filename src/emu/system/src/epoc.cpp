@@ -851,14 +851,19 @@ namespace eka2l1 {
 #if defined(EKA2L1_DIRECT_SEMANTICS)
                 // An authenticated pure operation may span whole quanta, stopping
                 // before any timer deadline, change of thread or expiry of its turn.
-                arm::semantic_js::quantum_window window{this, cpu->get_pc(), [](void *opaque, unsigned expected, unsigned tick) -> unsigned {
+                arm::semantic_js::quantum_window window{this, cpu->get_pc(), [](void *opaque, unsigned expected, unsigned tick, unsigned reserve) -> unsigned {
                     auto &sys = *static_cast<system_impl *>(opaque);
                     auto *scheduler = sys.kern_->get_thread_scheduler();
                     auto *thread = scheduler->current_thread();
                     if (!thread || !scheduler->can_continue() || sys.kern_->should_terminate()
                         || thread->get_remaining_screenticks() <= arm::semantic_js::quantum_window::quantum
                         || sys.stub_->is_server_enabled() || sys.conf_->stepping) return 0;
-                    auto cap = std::min<unsigned>(arm::semantic_js::quantum_window::cap, thread->get_remaining_screenticks() - 1);
+                    // After a complete poll the interpreter resumes at the
+                    // same PC with a full budget. Only thread preemption can
+                    // shorten that slice. Timers fire after it retires.
+                    const auto available = thread->get_remaining_screenticks();
+                    if (available <= reserve) return 0;
+                    auto cap = std::min<unsigned>(arm::semantic_js::quantum_window::cap, available - std::max(reserve, 1u));
                     if (expected) {
                         // The only blocking poll allowed in a repeated slice is
                         // a wait satisfied by a matching self-signal. Do not
