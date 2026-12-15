@@ -114,7 +114,7 @@ namespace eka2l1::drivers {
                     const auto n = static_cast<unsigned>(std::min<std::uint64_t>(quantum, target - frames));
                     std::array<float, quantum * 2> sum{};
                     std::array<std::int16_t, quantum * 2> packet;
-                    bool passthrough = false;
+                    bool passthrough = false, accumulated = false;
                     const auto current = streams;
                     std::vector<clock_stream *> drained;
                     for (auto *stream : current) {
@@ -126,11 +126,23 @@ namespace eka2l1::drivers {
                             throw std::runtime_error("Clocked audio resampler failed");
                         const auto channels = stream->get_channels();
                         const float gain = stream->volume * master_volume() / 100.0f;
-                        if (current.size() == 1 && channels == 2 && gain == 1.0f && got == n) {
+                        // Earlier streams may all be idle. Wait until the last
+                        // callback before deciding that no other data can mix.
+                        const bool single = !accumulated && stream == current.back();
+                        if (single && channels == 2 && gain == 1.0f && got == n) {
                             // The full stereo packet is already clipped, signed PCM.
                             std::copy_n(output.data(), n * 2, packet.data());
                             passthrough = true;
+                        } else if (single && channels == 1 && got == n && gain >= 0.0f && gain <= 1.0f) {
+                            // A single attenuated mono stream cannot clip. Scale
+                            // once and duplicate the signed sample for both ears.
+                            for (unsigned i = 0; i < n; ++i) {
+                                const auto sample = static_cast<std::int16_t>(output[i] * gain);
+                                packet[2 * i] = packet[2 * i + 1] = sample;
+                            }
+                            passthrough = true;
                         } else {
+                            accumulated = true;
                             for (long i = 0; i < got; ++i)
                                 for (unsigned ch = 0; ch < 2; ++ch)
                                     sum[i * 2 + ch] += output[i * channels + (channels == 1 ? 0 : ch)] * gain;

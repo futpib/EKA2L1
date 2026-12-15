@@ -48,6 +48,40 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
+    // A single mono stream must get the same attenuation and truncation
+    // as the general mixer, including negative values and short packets.
+    for (unsigned level : { 0, 30, 70, 100 }) {
+        auto driver = make_clocked_audio_driver(false, true);
+        driver->master_volume(level);
+        auto other = driver->new_output_stream(48000, 1, [](std::int16_t *out, std::size_t n) {
+            std::fill_n(out, n, -1);
+            return n;
+        });
+        std::size_t cursor = 0;
+        constexpr std::array<std::int16_t, 7> input{ -32768, 32767, 0, -3, 3, -4097, 4097 };
+        auto stream = driver->new_output_stream(48000, 1, [&](std::int16_t *out, std::size_t n) {
+            for (std::size_t i = 0; i < n; ++i)
+                out[i] = input[cursor++ % input.size()];
+            return n;
+        });
+        require(stream && stream->start());
+        pump_clocked_audio(10250);
+        std::array<std::int16_t, 984> samples;
+        require(read_clocked_audio(samples.data(), 492) == 492);
+        const float gain = level / 100.0f;
+        for (std::size_t i = 0; i < 492; ++i) {
+            const auto expected = static_cast<std::int16_t>(input[i % input.size()] * gain);
+            require(samples[i * 2] == expected && samples[i * 2 + 1] == expected);
+        }
+        require(other && other->start());
+        pump_clocked_audio(20250);
+        require(read_clocked_audio(samples.data(), 480) == 480);
+        for (std::size_t i = 0; i < 480; ++i) {
+            const float sum = input[(492 + i) % input.size()] * gain - gain;
+            const auto expected = static_cast<std::int16_t>(std::max(-32768.0f, sum));
+            require(samples[i * 2] == expected && samples[i * 2 + 1] == expected);
+        }
+    }
     // Read across the end of the bounded sink after two partial overflows.
     // Every retained frame must still have its original position and channels.
     {
