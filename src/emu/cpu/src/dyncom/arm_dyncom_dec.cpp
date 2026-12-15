@@ -3,7 +3,8 @@
 // Refer to the license.txt file included.
 
 #include <cpu/dyncom/arm_dyncom_dec.h>
-#include <cpu/dyncom/armsupp.h>
+#include <cstdlib>
+#include <iterator>
 
 namespace {
     struct InstructionSetEncodingItem {
@@ -31,7 +32,7 @@ namespace {
 } // namespace
 
 // clang-format off
-const InstructionSetEncodingItem arm_instruction[] = {
+constexpr InstructionSetEncodingItem arm_instruction[] = {
     { "vmla", 5, ARMVFP2,      { 23, 27, 0x1C, 20, 21, 0x0, 9, 11, 0x5, 6, 6, 0, 4, 4, 0 }},
     { "vmls", 5, ARMVFP2,      { 23, 27, 0x1C, 20, 21, 0x0, 9, 11, 0x5, 6, 6, 1, 4, 4, 0 }},
     { "vnmla", 5, ARMVFP2,     { 23, 27, 0x1C, 20, 21, 0x1, 9, 11, 0x5, 6, 6, 1, 4, 4, 0 }},
@@ -233,7 +234,7 @@ const InstructionSetEncodingItem arm_instruction[] = {
 };
 
 
-const InstructionSetEncodingItem arm_exclusion_code[] = {
+constexpr InstructionSetEncodingItem arm_exclusion_code[] = {
     { "vmla", 0, ARMVFP2,      { 0 }},
     { "vmls", 0, ARMVFP2,      { 0 }},
     { "vnmla", 0, ARMVFP2,     { 0 }},
@@ -440,66 +441,96 @@ const InstructionSetEncodingItem arm_exclusion_code[] = {
 };
 // clang-format on
 
+namespace {
+    // Compile a conjunction of bit fields to a single comparison. The
+    // default mask and value never match, including for a zero word.
+    struct pattern {
+        std::uint32_t mask = 0, value = 1;
+
+        constexpr pattern() = default;
+        constexpr explicit pattern(const InstructionSetEncodingItem &item) : value(0) {
+            for (int j = 0; j < item.attribute_value * 3; j += 3) {
+                const auto low = item.content[j], high = item.content[j + 1];
+                const auto field = UINT32_MAX >> (31 - high + low);
+                const auto bits = item.content[j + 2];
+                if (bits > field || ((value ^ (bits << low)) & mask & (field << low)))
+                    std::abort(); // A conflicting field prevents constant evaluation.
+                mask |= field << low;
+                value |= bits << low;
+            }
+        }
+
+        bool matches(std::uint32_t word) const {
+            return (word & mask) == value;
+        }
+    };
+
+    // Keep the original precedence within each high opcode byte. Even
+    // after this lookup the complete instruction must match, including
+    // any condition bits and exclusion fields.
+    struct decoder {
+        static constexpr unsigned count = std::size(arm_instruction);
+        static_assert(count <= UINT8_MAX && count <= std::size(arm_exclusion_code));
+        struct bucket {
+            std::uint8_t size = 0;
+            std::uint8_t indices[16]{};
+        } opcodes[256]{};
+        pattern required[count], excluded[count];
+
+        constexpr decoder() {
+            for (unsigned i = 0; i < count; ++i) {
+                if (arm_instruction[i].version == ARMVFP3) continue;
+                required[i] = pattern(arm_instruction[i]);
+                if (arm_exclusion_code[i].attribute_value)
+                    excluded[i] = pattern(arm_exclusion_code[i]);
+                const unsigned mask = (required[i].mask >> 20) & 255;
+                const unsigned value = (required[i].value >> 20) & 255;
+                // Enumerate just the combinations of unconstrained bits.
+                const unsigned free_bits = 255 ^ mask;
+                for (unsigned bits = free_bits;; bits = (bits - 1) & free_bits) {
+                    auto &bucket = opcodes[value | bits];
+                    bucket.indices[bucket.size++] = static_cast<std::uint8_t>(i);
+                    if (!bits) break;
+                }
+            }
+        }
+    };
+    // A table change that overflows a bucket is a compile-time error.
+    constexpr decoder table{};
+}
+
 ARMDecodeStatus decode_arm_instruction(std::uint32_t instr, int *idx) {
-    int n = 0;
-    int base = 0;
-    int instr_slots = sizeof(arm_instruction) / sizeof(InstructionSetEncodingItem);
-    ARMDecodeStatus ret = ARMDecodeStatus::FAILURE;
-
-    for (int i = 0; i < instr_slots; i++) {
-        n = arm_instruction[i].attribute_value;
-        base = 0;
-
-        // 3DS has no VFP3 support
-        if (arm_instruction[i].version == ARMVFP3)
-            continue;
-
-        while (n) {
-            if (arm_instruction[i].content[base + 1] == 31 && arm_instruction[i].content[base] == 0) {
-                // clrex
-                if (instr != arm_instruction[i].content[base + 2]) {
-                    break;
-                }
-            } else if (BITS(instr, arm_instruction[i].content[base],
-                           arm_instruction[i].content[base + 1])
-                != arm_instruction[i].content[base + 2]) {
-                break;
-            }
-            base += 3;
-            n--;
-        }
-
-        // All conditions are satisfied.
-        if (n == 0)
-            ret = ARMDecodeStatus::SUCCESS;
-
-        if (ret == ARMDecodeStatus::SUCCESS) {
-            n = arm_exclusion_code[i].attribute_value;
-            if (n != 0) {
-                base = 0;
-                while (n) {
-                    if (BITS(instr, arm_exclusion_code[i].content[base],
-                            arm_exclusion_code[i].content[base + 1])
-                        != arm_exclusion_code[i].content[base + 2]) {
-                        break;
-                    }
-                    base += 3;
-                    n--;
-                }
-
-                // All conditions are satisfied.
-                if (n == 0)
-                    ret = ARMDecodeStatus::FAILURE;
-            }
-        }
-
-        if (ret == ARMDecodeStatus::SUCCESS) {
+    const auto &bucket = table.opcodes[(instr >> 20) & 255];
+    for (unsigned j = 0; j < bucket.size; ++j) {
+        const auto i = bucket.indices[j];
+        if (table.required[i].matches(instr) && !table.excluded[i].matches(instr)) {
             *idx = i;
-            return ret;
+            return ARMDecodeStatus::SUCCESS;
         }
     }
-    return ret;
+    return ARMDecodeStatus::FAILURE;
 }
+
+#ifdef EKA2L1_DYNCOM_DIFFTEST
+// Independent of the opcode buckets and the compiled masks. Read each
+// field separately in the order specified by the original tables.
+int dyncom_reference_index(std::uint32_t word) {
+    auto matches = [word](const InstructionSetEncodingItem &item) {
+        for (int j = 0; j < item.attribute_value * 3; j += 3) {
+            const auto lo = item.content[j], hi = item.content[j + 1];
+            if ((word << (31 - hi) >> (31 - hi + lo)) != item.content[j + 2])
+                return false;
+        }
+        return true;
+    };
+    for (unsigned i = 0; i < std::size(arm_instruction); ++i) {
+        if (arm_instruction[i].version != ARMVFP3 && matches(arm_instruction[i])
+            && (!arm_exclusion_code[i].attribute_value || !matches(arm_exclusion_code[i])))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+#endif
 
 const char *dyncom_instruction_name(unsigned index) {
     if (index < sizeof(arm_instruction) / sizeof(arm_instruction[0])) return arm_instruction[index].name;

@@ -24,6 +24,7 @@
 
 #include <cpu/arm_dynarmic.h>
 #include <cpu/dyncom/arm_dyncom.h>
+#include <cpu/dyncom/arm_dyncom_dec.h>
 #include <cpu/dyncom/vfp/asm_vfp.h>
 #include <cpu/dyncom/vfp/vfp.h>
 #include <cpu/12l1r/exclusive_monitor.h>
@@ -2174,6 +2175,24 @@ int main(int argc, char **argv) {
     std::uint32_t count = 200000;
     if (argc > 1) base_seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 0));
     if (argc > 2) count = static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 0));
+
+    // Probe every condition and high opcode byte, including the full
+    // 32-bit CLREX encoding, its neighbours and rejected instructions.
+    std::mt19937 decoder_inputs(base_seed);
+    for (unsigned high = 0; high < 4096; ++high) {
+        for (unsigned trial = 0; trial < 32; ++trial) {
+            const std::uint32_t low = trial == 0 ? 0xff01f : trial == 1 ? 0xff01e
+                : trial == 2 ? 0 : trial == 3 ? 0xfffff : decoder_inputs() & 0xfffff;
+            const auto word = (high << 20) | low;
+            const int expected = dyncom_reference_index(word);
+            int index = -1;
+            const auto status = decode_arm_instruction(word, &index);
+            if (index != expected || (status == ARMDecodeStatus::SUCCESS) != (expected >= 0)) {
+                std::fprintf(stderr, "decode %08x: index %d, expected %d\n", word, index, expected);
+                return 1;
+            }
+        }
+    }
 
     std::printf("dyncom_difftest: phase 1 (golden model, single instruction): "
                 "data-processing + load/store + ldm/stm + halfword, %u cases from seed %u\n",

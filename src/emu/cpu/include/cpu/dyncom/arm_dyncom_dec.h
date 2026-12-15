@@ -12,3 +12,7 @@ enum class ARMDecodeStatus { SUCCESS,
 ARMDecodeStatus decode_arm_instruction(std::uint32_t instr, int *idx);
 
 const char *dyncom_instruction_name(unsigned index);
+
+#ifdef EKA2L1_DYNCOM_DIFFTEST
+int dyncom_reference_index(std::uint32_t word);
+#endif
