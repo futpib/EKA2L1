@@ -339,18 +339,18 @@ try {
 
     // All the records collide in the dispatch table. Reach the last one
     // through its own address space, then miss at the end of the chain.
-    const services = Array.from({length:25},(_,i)=>({...row,starts:undefined,asid:i+1}));
-    assert.equal(bind(services.slice(0,24)),24,m.__semanticError);
+    const services = Array.from({length:33},(_,i)=>({...row,starts:undefined,asid:i+1}));
+    assert.equal(bind(services.slice(0,32)),32,m.__semanticError);
     action = (owner,budget,generation,space) => {
-        assert.equal(space,24);
+        assert.equal(space,32);
         return budget;
     };
     seed();
-    m._ref_asid(24);
+    m._ref_asid(32);
     assert.equal(m._ref_run(2),2);
     assert.equal(hits,1);
     assert.equal(snapshot().Reg[0],0);
-    m._ref_asid(25);
+    m._ref_asid(33);
     assert.equal(m._ref_run(2),2);
     assert.equal(hits,1);
     assert.equal(snapshot().Reg[0],1);

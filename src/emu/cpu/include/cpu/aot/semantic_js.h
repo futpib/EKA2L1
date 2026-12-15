@@ -19,7 +19,7 @@ namespace eka2l1::arm::semantic_js {
 
     // Allow the standalone registry to cover both phone services and
     // application code. Counted registries keep their original bound.
-    inline constexpr std::size_t entry_limit = 24;
+    inline constexpr std::size_t entry_limit = 32;
     // A complete row conversion can stop at any of its original tails.
     inline constexpr std::size_t exit_limit = 24;
 #else
