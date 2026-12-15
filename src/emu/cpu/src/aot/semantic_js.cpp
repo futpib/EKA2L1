@@ -485,6 +485,9 @@ namespace eka2l1::arm::semantic_js {
                 if (prefix || count != window->pending || cpu->Reg[15] != window->start_pc
                     || cpu->NumInstrsToExecute != quantum_window::quantum)
                     throw std::runtime_error("Invalid clock poll boundary");
+                // A completed time poll includes SVC returns. Mirror the
+                // exclusive monitor reset in DynCom's SWI handler.
+                cpu->exmonitor()->clear_exclusive();
                 window->pending = 0;
                 window->settled += count;
                 window->advance(window->owner, count);

@@ -79,6 +79,12 @@ EMSCRIPTEN_KEEPALIVE int ref_bind(int diagnostics){return eka2l1_semantic_config
 EMSCRIPTEN_KEEPALIVE void ref_unbind(){semantic_js::reset();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return semantic_js::cache_epoch();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
+EMSCRIPTEN_KEEPALIVE void ref_mark_exclusive(){
+ get().monitor.read_and_mark<std::uint32_t>(0,0x4000,[]{return 123u;});
+}
+EMSCRIPTEN_KEEPALIVE bool ref_consume_exclusive(){
+ return get().monitor.do_exclusive_operation<std::uint32_t>(0,0x4000,[](auto value){return value==123u;});
+}
 EMSCRIPTEN_KEEPALIVE unsigned ref_window(unsigned cap,unsigned scheduler,unsigned tick,unsigned initial,unsigned timer){
  struct Slice {unsigned cap,scheduler,tick,paid,timer;} slice{cap,scheduler,tick,0,timer};
  semantic_js::quantum_window window{&slice,ref_state()->Reg[15],

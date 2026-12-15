@@ -565,8 +565,11 @@ try {
         [quantum*2,0,3100,3000], [quantum+3100,0,quantum*2,3000], [quantum,0,3100,0]
     ]){
         credit=0;seed();
+        m._ref_mark_exclusive();
         assert.equal(m._ref_window(cap,3,7,initial,timer),(initial||quantum)+paid);
         assert.equal(credit,paid);
+        // An admitted poll has returned through at least one SVC.
+        assert.equal(!!m._ref_consume_exclusive(),paid===0);
     }
     // The mapped helper may read the clock even when a whole repeated
     // period will not fit. Charge both SVCs at the original slice prefix.
