@@ -14,6 +14,33 @@
 #include "semantic_audio.h"
 #include "semantic_mesh.h"
 #include "semantic_pixels.h"
+#include "semantic_transform.h"
+
+// Bounded workspace for one synchronous direct call. Values are
+// copied in or produced afresh before each use. No guest page maps
+// to this buffer and no state is retained across CPU slices.
+static unsigned numeric_work[16384];
+
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned *semantic_numeric_work() {
+    return numeric_work;
+}
+
+// Revalidate the exact word/value pairs recorded by a previous
+// traversal. The JavaScript caller checks the mapping generation.
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned unchanged_words(unsigned count) {
+    if (!count || (count & 1) || count > 16384) return 0;
+    const unsigned limit = __builtin_wasm_memory_size(0) << 14;
+    const unsigned *p = numeric_work;
+    auto match = [limit](const unsigned *pair) {
+        const unsigned index = pair[0];
+        return index && index < limit && *reinterpret_cast<const unsigned *>(index * 4) == pair[1];
+    };
+    for (; count >= 8; count -= 8, p += 8)
+        if (!match(p) || !match(p + 2) || !match(p + 4) || !match(p + 6)) return 0;
+    for (; count; count -= 2, p += 2)
+        if (!match(p)) return 0;
+    return 1;
+}
 #endif
 
 static_assert(sizeof(eka2l1::arm::semantic_js::source_span) == 12);
@@ -122,6 +149,9 @@ EM_JS(int, semantic_setup, (const unsigned *layout, unsigned count, int diagnost
             mixS8: Module['_mix_s8'], mixLinearS8: Module['_mix_linear_s8'],
             indexedFacePrefix: Module['_indexed_face_prefix'], indexedFaceBounds: Module['_indexed_face_bounds'],
             expandIndexedFaces: Module['_expand_indexed_faces'],
+            multiplyAffineQ12: Module['_multiply_affine_q12'], composePoseQ12: Module['_compose_pose_q12'],
+            skinPositionsQ12: Module['_skin_positions_q12'], decodeAdpcmPairs: Module['_decode_adpcm_pairs'],
+            numericWork: Module['_semantic_numeric_work'](), unchangedWords: Module['_unchanged_words'],
             strip: Module['_get_blend_strip'](), blend: Module['_mix555'], weighted: true
         });
         const product = factory(environment);

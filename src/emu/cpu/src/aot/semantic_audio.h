@@ -122,3 +122,73 @@ extern "C" EMSCRIPTEN_KEEPALIVE double mix_linear_s8(const signed char *src, uns
     }
     return (static_cast<double>(spent) * 8192 + clips) * 8192 + j;
 }
+
+// Decode complete, low-nibble-first ADPCM pairs. The caller supplies
+// the eight index changes and 89 rows of eight nonnegative deltas. A
+// worst-case cost check keeps interpolation and mixing within the slice.
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned decode_adpcm_pairs(unsigned *result,
+    const unsigned char *input, short *output, const unsigned *table, unsigned pairs,
+    unsigned mix, unsigned step, unsigned phase, unsigned gain, unsigned index,
+    int level, unsigned budget, unsigned capacity) {
+    if (!step || step > 4096 || phase >= step || index > 88 || level < -32768 || level > 32767
+        || pairs > 32768 || capacity > 65536 || mix > 1) return 0;
+    unsigned cost = 0, frames = 0, i = 0, code = 0, change = 0, overflow = 0;
+    int prior = 0, sample = 0;
+    for (; i < pairs; ++i) {
+        const unsigned count = (phase + 8192) / step;
+        if (count > capacity - frames || cost + (mix ? 79 + 21 * count : 72 + 10 * count) > budget) break;
+        const unsigned byte = input[i];
+        cost += mix ? 65 + 15 * count : 58 + 10 * count;
+        for (unsigned k = 0; k < 2; ++k) {
+            code = k ? byte >> 4 : byte & 15;
+            const unsigned magnitude = code & 7;
+            change = table[magnitude];
+            const unsigned delta = table[16 + index * 8 + magnitude];
+            index += change;
+            if (static_cast<int>(index) < 0) {
+                index = 0;
+                cost -= 2;
+            } else if (index > 88) index = 88;
+            prior = level;
+            level = static_cast<int>(static_cast<unsigned>(level) + ((code & 8) ? 0u - delta : delta));
+            if (level > 32767) {
+                level = 32767;
+                cost += 4;
+            } else if (level < -32768) {
+                level = -32768;
+                cost += 7;
+            }
+            phase += 4096;
+            while (phase >= step) {
+                phase -= step;
+                const int offset = ((prior - level) * static_cast<int>(phase)) >> 12;
+                sample = static_cast<int>(gain * (level + offset)) >> 8;
+                if (mix) {
+                    sample += output[frames];
+                    overflow = static_cast<unsigned>(sample + 32768) >> 16;
+                    if (sample > 32767) {
+                        sample = 32767;
+                        cost += 3;
+                    } else if (sample < -32768) {
+                        sample = -32768;
+                        cost += k ? 5 : 6;
+                    }
+                }
+                output[frames++] = static_cast<short>(sample);
+            }
+        }
+    }
+    if (i) {
+        result[0] = i;
+        result[1] = frames;
+        result[2] = prior;
+        result[3] = level;
+        result[4] = index;
+        result[5] = phase;
+        result[6] = overflow;
+        result[7] = sample;
+        result[8] = change;
+        result[9] = code;
+    }
+    return cost;
+}

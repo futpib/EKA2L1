@@ -182,7 +182,7 @@ if(EKA2L1_DIRECT_SEMANTICS)
     target_compile_definitions(cpu PUBLIC EKA2L1_DIRECT_SEMANTICS=1)
     target_link_libraries(cpu PRIVATE mbedcrypto)
     target_sources(cpu PRIVATE include/cpu/aot/semantic_window.h src/aot/semantic_audio.h
-        src/aot/semantic_mesh.h src/aot/semantic_pixels.h)
+        src/aot/semantic_mesh.h src/aot/semantic_pixels.h src/aot/semantic_transform.h)
     set_source_files_properties(src/aot/semantic_bridge.cpp src/aot/semantic_js.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
 endif()
 if(EKA2L1_COUNTED_LOOP_JS OR EKA2L1_DIRECT_SEMANTICS)

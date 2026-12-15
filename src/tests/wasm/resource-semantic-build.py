@@ -65,6 +65,7 @@ def main():
             pin(CPU / 'src/aot/semantic_audio.h')
             pin(CPU / 'src/aot/semantic_mesh.h')
             pin(CPU / 'src/aot/semantic_pixels.h')
+            pin(CPU / 'src/aot/semantic_transform.h')
         source_files = [CPU / 'src' / name for name in sources]
         includes = [CPU / 'include', ROOT / 'src/emu/common/include',
                     ROOT / 'src/external/spdlog/include', ROOT / 'src/external/fmt/include',

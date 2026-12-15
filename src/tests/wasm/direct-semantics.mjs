@@ -117,6 +117,90 @@ function linearVoiceKernel(env){
     return frames;
 }
 
+function transformKernels(env){
+    const p=m._ref_map(0x480000,0x4000,3);
+    const a=new Uint32Array(w.buffer,p,12),b=new Uint32Array(w.buffer,p+48,12);
+    const out=new Uint32Array(w.buffer,p+96,12),src=new Int16Array(w.buffer,p+146,16);
+    const rot=new Uint32Array(w.buffer,p+180,12),pos=new Uint32Array(w.buffer,p+228,3);
+    const result=new Uint32Array(w.buffer,env.numericWork,45);
+    const point=(i,x,y,z,t)=>(Math.imul(a[i],x)+Math.imul(a[i+3],y)+Math.imul(a[i+6],z)>>12)+(t?a[i+9]:0)>>>0;
+    let seed=71;
+    const rand=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    for(let j=0;j<500;j++){
+        for(let i=0;i<12;i++){a[i]=rand();b[i]=rand();src[i]=rand();}
+        env.multiplyAffineQ12(out.byteOffset,a.byteOffset,b.byteOffset);
+        for(let i=0;i<12;i+=3)for(let row=0;row<3;row++)
+            assert.equal(out[i+row],point(row,b[i],b[i+1],b[i+2],i===9));
+        env.composePoseQ12(rot.byteOffset,out.byteOffset,pos.byteOffset,a.byteOffset,src.byteOffset,src.byteOffset+8);
+        const [q,x,y,z]=src;
+        const mul=(l,r)=>(l*r>>12)*2;
+        const xx=mul(x,x),yy=mul(y,y),zz=mul(z,z);
+        assert.deepEqual(rot,Uint32Array.of(4096-yy-zz,mul(x,y)+mul(q,z),mul(x,z)-mul(q,y),
+            mul(x,y)-mul(q,z),4096-xx-zz,mul(y,z)+mul(q,x),mul(x,z)+mul(q,y),mul(y,z)-mul(q,x),4096-xx-yy,0,0,0));
+        for(let i=0;i<12;i+=3)for(let row=0;row<3;row++)
+            assert.equal(out[i+row],point(row,rot[i],rot[i+1],rot[i+2],i===9));
+        for(let row=0;row<3;row++)assert.equal(pos[row],point(row,src[4],src[5],src[6],true));
+    }
+    // A short, unaligned input and full-width coefficients exercise the
+    // low half of each weighted product and arithmetic right shifts.
+    a.set([0xffffffff,0,0,0,4096,0,0,0,4096,2,0,0]);
+    b.set([4096,0,0,0,4096,0,0,0,4096,0,0,0]);
+    const xyz=new Int16Array(w.buffer,p+4096,2048);
+    const batch=(stride,offset=0,guard=0)=>env.skinPositionsQ12(env.numericWork,src.byteOffset,
+        a.byteOffset,b.byteOffset,offset,stride,2,guard,160);
+    src.set([0xc002,-32768,-11,13,7,8,-21,0x4040,900,0,1,2,3,4,5,0x1f13]);
+    result.fill(0);xyz.fill(-12);
+    assert.equal(batch(16),0);
+    result[20]=xyz.byteOffset;
+    assert.equal(batch(16,0,xyz.byteOffset+14),0);
+    assert.equal(batch(16,4080),0);
+    assert.equal(batch(16),1);
+    assert.deepEqual([...xyz.subarray(5,10)],[-12,8,-2,-5,-12]);
+    assert.equal(result[17],0);
+    result[21]=p+8192;
+    assert.equal(batch(16),2);
+    assert.equal(result[17],1);
+    assert.equal(result[10],result[12]);
+    assert.equal(batch(10),2);
+    assert.deepEqual([...xyz.subarray(6,9)],[10,-11,13]);
+    const index=src.byteOffset>>>2;
+    for(let j=0;j<7;j++){result[2*j]=index+j;result[2*j+1]=w[index+j];}
+    assert.equal(env.unchangedWords(14),1);
+    for(let j=0;j<7;j++){
+        w[index+j]^=1;
+        assert.equal(env.unchangedWords(14),0);
+        w[index+j]^=1;
+    }
+    result[0]=0xffffffff;
+    for(const n of [0,1,2,16386])assert.equal(env.unchangedWords(n),0);
+}
+
+function adpcmKernel(env){
+    const p=m._ref_map(0x490000,0x1000,3);
+    const table=new Uint32Array(w.buffer,p,728),input=new Uint8Array(w.buffer,p+2912,2);
+    const dest=new Int16Array(w.buffer,p+2914,10),result=new Uint32Array(w.buffer,env.numericWork,10);
+    function render(mix,step,limit,capacity=10){
+        return env.decodeAdpcmPairs(env.numericWork,input.byteOffset,dest.byteOffset,p,2,mix,step,0,256,0,1000,limit,capacity);
+    }
+    input.set([0x91,0x91]);table.fill(0);table[17]=400;
+    dest.fill(73);
+    assert.equal(render(0,4096,91),0);
+    assert.equal(render(0,4096,200,1),0);
+    assert.equal(render(0,0,200),0);
+    assert(dest.every(v=>v===73));
+    assert.equal(render(0,4096,92),78);
+    assert.deepEqual([...dest.subarray(0,3)],[1400,1000,73]);
+    assert.deepEqual([...result],[1,2,1400,1000,0,0,0,1000,0,9]);
+    assert.equal(render(0,2048,300),196);
+    assert.deepEqual([...dest],[1200,1400,1200,1000,1200,1400,1200,1000,73,73]);
+    dest.set([32700,-32700,0,0]);
+    assert.equal(render(1,4096,121),98);
+    assert.deepEqual([...dest.subarray(0,4)],[32767,-31700,0,0]);
+    table[1]=0xffffffff;
+    assert.equal(render(0,4096,300),148);
+    assert.equal(result[4],0);
+}
+
 function meshKernels(env){
     const p=m._ref_map(0x410000,0x20000,3);
     const faces=new Uint32Array(w.buffer,p+4,7*64);
@@ -739,6 +823,7 @@ try {
     assert.equal(bind([row,thumb]),2,m.__semanticError);
     const blends=pixelKernels(env),samples=voiceKernel(env);
     const linearFrames=linearVoiceKernel(env),vertices=meshKernels(env);
+    transformKernels(env);adpcmKernel(env);
     assert.equal(env.resolve(cpu,0x1000,4,1),0);
     assert.equal(env.window(cpu),0);
     assert.equal(env.repeat(cpu,base,quantum,1,1,2),0);
