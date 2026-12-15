@@ -1,4 +1,5 @@
 #include <cpu/aot/semantic_js.h>
+#include <cpu/aot/byte_compare.h>
 #if defined(EKA2L1_DIRECT_SEMANTICS)
 #include <cpu/aot/semantic_window.h>
 #include <mbedtls/sha256.h>
@@ -268,7 +269,7 @@ namespace eka2l1::arm::semantic_js {
     static bool matches_snapshot(const proof &item) {
         const auto *expected = item.snapshot.data();
         for (const auto &span : item.code) {
-            if (std::memcmp(reinterpret_cast<const void *>(span.begin), expected, span.bytes)) return false;
+            if (!aot::same_bytes(reinterpret_cast<const std::uint8_t *>(span.begin), expected, span.bytes)) return false;
             expected += span.bytes;
         }
         return true;
@@ -524,7 +525,7 @@ namespace eka2l1::arm::semantic_js {
                 if (!core->resolve_code(pc, view) || view.address_space != item.asid
                     || !view.bytes || !view.size) return false;
                 const auto take = std::min(view.size, bytes - offset);
-                if (std::memcmp(view.bytes, reinterpret_cast<const std::uint8_t *>(source.words.data()) + offset, take)) return false;
+                if (!aot::same_bytes(view.bytes, reinterpret_cast<const std::uint8_t *>(source.words.data()) + offset, take)) return false;
                 accepted.code.push_back({reinterpret_cast<std::uintptr_t>(view.bytes), take});
                 offset += take; pc += static_cast<std::uint32_t>(take);
             }

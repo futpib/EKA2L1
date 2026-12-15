@@ -52,11 +52,11 @@ static void compare(unsigned channels, unsigned hz, unsigned quality) {
 // Drive all 160 phases over silence, impulses, clipped peaks and quiet
 // and loud signals. Unequal channels and changing rates interrupt the
 // identical-channel path and carry the histories through both filters.
-static void check_pcm(void) {
+static void check_pcm(unsigned channels) {
     int error = 0;
-    SpeexResamplerState *a = original_resampler_init(2, 44100, 48000, 5, &error);
+    SpeexResamplerState *a = original_resampler_init(channels, 44100, 48000, 5, &error);
     assert(a && !error);
-    SpeexResamplerState *b = speex_resampler_init(2, 44100, 48000, 5, &error);
+    SpeexResamplerState *b = speex_resampler_init(channels, 44100, 48000, 5, &error);
     assert(b && !error);
     short input[1024], left[2048], right[2048];
     for (unsigned i = 0; i < 1200; ++i) {
@@ -76,8 +76,8 @@ static void check_pcm(void) {
             if (i % 53 == 3) v = (short)i;
             if (i % 53 == 4) v = j % 2 ? -16384 : 16384;
             if (i % 53 == 5) v = j % 2 ? -16385 : 16385;
-            input[2 * j] = v;
-            input[2 * j + 1] = i % 61 ? v : x;
+            input[channels * j] = v;
+            if (channels == 2) input[2 * j + 1] = i % 61 ? v : x;
         }
         memset(left, 0xff, sizeof(left));
         memset(right, 0xff, sizeof(right));
@@ -97,7 +97,8 @@ int main(void) {
         compare(2, rates[j], 3);
         compare(1, rates[j], 5);
     }
-    check_pcm();
+    check_pcm(1);
+    check_pcm(2);
     printf("Matched %u interleaved resampler calls\n", total_calls);
     return 0;
 }

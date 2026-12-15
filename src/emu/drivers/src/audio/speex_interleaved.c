@@ -123,6 +123,15 @@ static int same_stereo(const spx_int16_t *in, spx_uint32_t frames) {
 
 EXPORT int speex_resampler_process_interleaved_int(SpeexResamplerState *st,
     const spx_int16_t *in, spx_uint32_t *in_len, spx_int16_t *out, spx_uint32_t *out_len) {
+    // A mono stream has one history and one fractional phase. Keep
+    // Speex's stride and length handling, including rate transitions.
+    if (st->nb_channels == 1 && in && out && prepare_pcm_filter(st)) {
+        const resampler_basic_func saved = st->resampler_ptr;
+        st->resampler_ptr = interpolate_pcm;
+        const int result = process_stereo(st, in, in_len, out, out_len);
+        st->resampler_ptr = saved;
+        return result;
+    }
     if (st->nb_channels != 2 || !in || !out
         || ((uintptr_t)in < (uintptr_t)out + 4ull * *out_len && (uintptr_t)out < (uintptr_t)in + 4ull * *in_len)
         || st->last_sample[0] != st->last_sample[1] || st->samp_frac_num[0] != st->samp_frac_num[1]

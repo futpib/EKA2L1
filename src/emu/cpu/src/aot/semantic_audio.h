@@ -40,7 +40,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int mix_s8(const signed char *src, unsigned leng
 }
 
 // Interpolate signed bytes at 12-bit fractional positions. The JS caller
-// admits both spans and retains the final sample and any change of voice.
+// admits disjoint spans and handles source exhaustion and voice changes.
 // Account for the longer paths through the two saturation branches before
 // committing each sample. Use exact integer fields in the double result
 // so even a 4096-frame run needs only one crossing of the JS boundary.
@@ -49,6 +49,54 @@ extern "C" EMSCRIPTEN_KEEPALIVE double mix_linear_s8(const signed char *src, uns
     unsigned mix, unsigned budget) {
     if (count > 4096 || length < 2 || phase >= 4096 || step > 61440) return 0;
     unsigned clips = 0, spent = 0, j = 0;
+    // A silent additive voice cannot clip or change the destination.
+    // Require a complete admitted run before skipping any source reads.
+    if (mix && !gain && count && budget >= count * 46
+        && ((phase + count * step) >> 12) < remaining
+        && ((phase + (count - 1) * step) >> 12) + 1 < length)
+        return static_cast<double>(count * 46) * 67108864 + count;
+
+    if (gain <= 256 && step <= 4096 && length >= 16 && count >= 8) {
+        // Eight cursors cover at most nine input bytes. Select adjacent
+        // signed pairs with one load, including at the end of the span.
+        const auto increments = wasm_i16x8_mul(wasm_i16x8_make(0, 1, 2, 3, 4, 5, 6, 7), wasm_i16x8_splat(step));
+        const auto volume = wasm_i16x8_splat(gain);
+        const auto next = wasm_i8x16_make(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
+        for (; j + 8 <= count; j += 8, phase += 8 * step) {
+            if (((phase + 8 * step) >> 12) >= remaining || ((phase + 7 * step) >> 12) + 1 >= length)
+                break;
+            const unsigned first = phase >> 12;
+            const unsigned start = first < length - 16 ? first : length - 16;
+            const auto cursor = wasm_i16x8_add(increments, wasm_i16x8_splat(phase & 4095));
+            const auto offsets = wasm_i16x8_add(wasm_u16x8_shr(cursor, 12), wasm_i16x8_splat(first - start));
+            const auto indices = wasm_i8x16_shuffle(offsets, offsets, 0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14);
+            const auto bytes = wasm_i8x16_swizzle(wasm_v128_load(src + start), wasm_i8x16_add(indices, next));
+            const auto a = wasm_i16x8_extend_low_i8x16(bytes);
+            const auto delta = wasm_i16x8_sub(wasm_i16x8_extend_high_i8x16(bytes), a);
+            const auto fraction = wasm_v128_and(cursor, wasm_i16x8_splat(4095));
+            const auto lo = wasm_i32x4_shr(wasm_i32x4_extmul_low_i16x8(delta, fraction), 12);
+            const auto hi = wasm_i32x4_shr(wasm_i32x4_extmul_high_i16x8(delta, fraction), 12);
+            const auto sample = wasm_i16x8_add(a, wasm_i16x8_narrow_i32x4(lo, hi));
+            auto output = wasm_i16x8_mul(sample, volume);
+            unsigned price = 8 * 37, clipped = 0;
+            if (mix) {
+                // The interpolated byte times this gain fits signed 16 bits.
+                // Positive clipping produces a negative wrapping sum.
+                const auto old = wasm_v128_load(dest + j);
+                const auto wrapped = wasm_i16x8_add(old, output);
+                output = wasm_i16x8_add_sat(old, output);
+                const unsigned positive = __builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_gt(output, wrapped)));
+                const unsigned negative = __builtin_popcount(wasm_i16x8_bitmask(wasm_i16x8_lt(output, wrapped)));
+                clipped = positive + negative;
+                price = 8 * 46 + 4 * positive + 7 * negative;
+            }
+            // The scalar tail handles partial groups and exact clip costs.
+            if (spent + price > budget) break;
+            spent += price;
+            clips += clipped;
+            wasm_v128_store(dest + j, output);
+        }
+    }
     for (; j < count; ++j, phase += step) {
         const unsigned index = phase >> 12;
         if (index + 1 >= length || (phase + step) >> 12 >= remaining) break;

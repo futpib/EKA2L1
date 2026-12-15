@@ -59,11 +59,11 @@ function linearVoiceKernel(env){
     let seed=8191,frames=0,positive=0,negative=0;
     const next=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
     for(let i=0;i<src.length;i++)src[i]=next()>>>20;
-    for(let run=0;run<350;run++){
+    for(let run=0;run<480;run++){
         const count=run%7===0?4096:(next()>>>14)%4097;
         const phase=[4095,0,next()&4095][run%3];
-        const step=[4096,0,61440,1,7056,next()%61441][run%6];
-        const gain=[256,-256,1000,0x80000000,next()][run%5];
+        const step=[4096,0,61440,1,7056,324,1296,4095,next()%61441][run%9];
+        const gain=[256,-256,1000,0x80000000,0,1,17,255,257,next()][run%10];
         const mix=+(run%3!==1),remaining=run%9===1?2:src.length-1;
         const length=run%8===1?202:src.length;
         const budget=run%5===0?0xffffffff:next()%206000;
@@ -90,6 +90,21 @@ function linearVoiceKernel(env){
         assert.deepEqual(dest,expected);
         assert.deepEqual(src,before);
         frames+=j;
+    }
+    // Stop immediately before, on and after a group with alternating clips.
+    for(const count of [7,8,9,16]){
+        for(const extra of [-1,0,1]){
+            for(let i=0;i<=16;i++){
+                src[i]=i%2?-128:127;
+                dest[i]=i%2?-32760:32760;
+            }
+            const expected=dest.slice(),price=50*4+53*4;
+            const done=Math.min(count,extra<0?7:8),spent=done===7?price-53:price;
+            for(let i=0;i<done;i++)expected[i]=i%2?-32768:32767;
+            const result=env.mixLinearS8(src.byteOffset,17,dest.byteOffset,count,17,0,4096,256,1,price+extra);
+            assert.equal(result,(spent*8192+done)*8192+done);
+            assert.deepEqual(dest,expected);
+        }
     }
     const before=dest.slice();
     for(const [count,length,phase,step,budget] of [

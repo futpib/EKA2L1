@@ -89,6 +89,7 @@ set(SOURCE_AOT
         src/aot/memory_access_profile.cpp
         include/cpu/aot/aot_registry.h
         include/cpu/aot/aot_runtime.h
+        include/cpu/aot/byte_compare.h
     include/cpu/aot/code_cache.h
     include/cpu/aot/state_locals.h
         include/cpu/aot/state_liveness.h
@@ -182,7 +183,7 @@ if(EKA2L1_DIRECT_SEMANTICS)
     target_link_libraries(cpu PRIVATE mbedcrypto)
     target_sources(cpu PRIVATE include/cpu/aot/semantic_window.h src/aot/semantic_audio.h
         src/aot/semantic_mesh.h src/aot/semantic_pixels.h)
-    set_source_files_properties(src/aot/semantic_bridge.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
+    set_source_files_properties(src/aot/semantic_bridge.cpp src/aot/semantic_js.cpp PROPERTIES COMPILE_OPTIONS -msimd128)
 endif()
 if(EKA2L1_COUNTED_LOOP_JS OR EKA2L1_DIRECT_SEMANTICS)
     target_sources(cpu PRIVATE
