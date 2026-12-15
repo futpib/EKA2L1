@@ -544,6 +544,13 @@ try {
         starts:Uint8Array.of(0,1),thumbStarts:Uint8Array.of(0,0,0,1)
     };
     assert.equal(bind([crossPage]),1,m.__semanticError);
+    // Keep both pages of the program, but skip unrelated code 32 MiB
+    // away before querying the ARM and Thumb instruction tables.
+    for(const pc of [base+4092,base+4096,base+4098]){
+        assert.equal(m._ref_may_dispatch(1,pc),1);
+        assert.equal(m._ref_may_dispatch(2,pc),0);
+        assert.equal(m._ref_may_dispatch(1,pc+0x02000000),0);
+    }
     action = (owner,budget)=>budget;
     seed(base+4096);
     assert.equal(m._ref_run(1),1);

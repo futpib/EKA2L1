@@ -78,6 +78,7 @@ EMSCRIPTEN_KEEPALIVE void ref_trace(unsigned enabled){auto &f=get();if(enabled)f
 EMSCRIPTEN_KEEPALIVE int ref_bind(int diagnostics){return eka2l1_semantic_configure(diagnostics);}
 EMSCRIPTEN_KEEPALIVE void ref_unbind(){semantic_js::reset();}
 EMSCRIPTEN_KEEPALIVE unsigned ref_epoch(){return semantic_js::cache_epoch();}
+EMSCRIPTEN_KEEPALIVE int ref_may_dispatch(unsigned asid,unsigned pc){return semantic_js::may_dispatch(asid,pc);}
 EMSCRIPTEN_KEEPALIVE unsigned ref_run(unsigned budget){auto &f=get();f.cpu.run(budget);return f.cpu.get_num_instruction_executed();}
 EMSCRIPTEN_KEEPALIVE void ref_mark_exclusive(){
  get().monitor.read_and_mark<std::uint32_t>(0,0x4000,[]{return 123u;});

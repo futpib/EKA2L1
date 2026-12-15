@@ -9,7 +9,9 @@ namespace eka2l1::arm::semantic_js {
     // A negative lookup skips the dispatcher on unrelated code pages.
     // A collision always falls through to the exact ASID, mode, entry
     // and source checks. Eight address spaces share each byte.
-    inline std::uint8_t dispatch_pages[8192]{};
+    // Include address bit 25 so application pages at 0x021xxxxx
+    // do not admit the corresponding ROM pages at 0x801xxxxx.
+    inline std::uint8_t dispatch_pages[16384]{};
     inline std::uint8_t &page_mask(std::uint32_t pc) {
         return dispatch_pages[(pc >> 12) & (sizeof(dispatch_pages) - 1)];
     }
