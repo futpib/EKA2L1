@@ -214,6 +214,10 @@ namespace eka2l1::common {
 
                         while (cursor >= 0 && ((wv >> cursor) & 1) == 1) {
                             bflen++;
+                            // First fit only needs a sufficient prefix. A new
+                            // address space may have thousands of free pages.
+                            if (!best_fit && bflen >= size)
+                                break;
                             cursor--;
 
                             if (cursor < 0 && word + 1 <= word_end) {
