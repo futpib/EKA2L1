@@ -146,36 +146,54 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned project_affine_q12(const unsigned *sour
     return 1;
 }
 
+namespace {
+    v128_t scale_position(v128_t v, unsigned weight) {
+        const auto low = wasm_i32x4_shr(wasm_i32x4_shl(v, 16), 16);
+        return wasm_i32x4_shr(wasm_i32x4_mul(low, wasm_i32x4_splat(weight)), 7);
+    }
+
+    // A page miss ends the batch before that vertex is written.
+    unsigned position_address(const unsigned *pages, unsigned offset, unsigned vertex,
+        unsigned stack, unsigned stack_size) {
+        const unsigned position = offset + vertex * 6;
+        const unsigned page = pages[position >> 12];
+        if (!page || (position & 4095) > 4090) return 0;
+        const unsigned address = page + (position & 4095);
+        if (address < stack + stack_size && stack < address + 6) return 0;
+        return address;
+    }
+
+    void store_position(unsigned address, v128_t output) {
+        auto *out = reinterpret_cast<std::uint16_t *>(address);
+        wasm_v128_store16_lane(out, output, 0);
+        wasm_v128_store16_lane(out + 1, output, 2);
+        wasm_v128_store16_lane(out + 2, output, 4);
+    }
+}
+
 // Scatter a prefix of rigid or two-influence positions to 16-bit XYZ
 // triples. The caller maps the streams, places the admitted destination
 // pages at word 20, and identifies the stack range that cannot alias an
-// output. A page miss ends the batch before that vertex is written.
+// output. Both scatter routines use this layout.
 extern "C" EMSCRIPTEN_KEEPALIVE unsigned skin_positions_q12(unsigned *result,
     const std::int16_t *input, const unsigned *a, const unsigned *b, unsigned offset,
     unsigned stride, unsigned count, unsigned stack, unsigned stack_size) {
     if ((stride != 10 && stride != 16) || offset >= 4096 || count > 16384) return 0;
-    const auto scale = [](v128_t v, unsigned weight) {
-        auto low = wasm_i32x4_shr(wasm_i32x4_shl(v, 16), 16);
-        return wasm_i32x4_shr(wasm_i32x4_mul(low, wasm_i32x4_splat(weight)), 7);
-    };
     unsigned i = 0, index = 0, weight = 0, weighted = 0;
     int component = 0;
     auto left = wasm_i32x4_splat(0), right = left, point = left, output = left;
     for (; i < count; ++i, input += stride / 2) {
         const unsigned vertex = input[0] & 16383;
-        const unsigned position = offset + vertex * 6;
-        const unsigned page = result[20 + (position >> 12)];
-        if (!page || (position & 4095) > 4090) break;
-        const unsigned address = page + (position & 4095);
-        if (address < stack + stack_size && stack < address + 6) break;
+        const unsigned address = position_address(result + 20, offset, vertex, stack, stack_size);
+        if (!address) break;
         index = vertex;
         point = affine_q12(a).point(input + 1);
         if (stride == 16) {
             const auto *bytes = reinterpret_cast<const std::uint8_t *>(input);
             weight = bytes[14];
-            left = scale(point, weight);
+            left = scale_position(point, weight);
             point = affine_q12(b).point(input + 4);
-            right = scale(point, weight == 64 ? 64 : bytes[15]);
+            right = scale_position(point, weight == 64 ? 64 : bytes[15]);
             output = wasm_i32x4_add(left, right);
             if (weight != 64) {
                 result[10] = wasm_i32x4_extract_lane(left, 1);
@@ -184,10 +202,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned skin_positions_q12(unsigned *result,
         } else {
             output = point;
         }
-        auto *out = reinterpret_cast<std::uint16_t *>(address);
-        wasm_v128_store16_lane(out, output, 0);
-        wasm_v128_store16_lane(out + 1, output, 2);
-        wasm_v128_store16_lane(out + 2, output, 4);
+        store_position(address, output);
         component = input[2];
     }
     if (i) {
@@ -199,6 +214,41 @@ extern "C" EMSCRIPTEN_KEEPALIVE unsigned skin_positions_q12(unsigned *result,
         affine_q12::store(result + 11, left);
         affine_q12::store(result + 14, right);
         result[17] = weighted;
+    }
+    return i;
+}
+
+// Three independent signed vectors, followed by three byte weights.
+// Preserve each narrowed contribution and the last two full transforms
+// for the caller's fixed-point intermediate values.
+extern "C" EMSCRIPTEN_KEEPALIVE unsigned skin_three_q12(unsigned *result,
+    const std::int16_t *input, const unsigned *a, const unsigned *b, const unsigned *c,
+    unsigned offset, unsigned count, unsigned stack, unsigned stack_size) {
+    if (offset >= 4096 || count > 16384) return 0;
+    unsigned i = 0, index = 0;
+    auto left = wasm_i32x4_splat(0), mid = left, right = left, second = left, third = left, output = left;
+    for (; i < count; ++i, input += 12) {
+        const unsigned vertex = input[0] & 16383;
+        const unsigned address = position_address(result + 20, offset, vertex, stack, stack_size);
+        if (!address) break;
+        index = vertex;
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(input);
+        left = scale_position(affine_q12(a).point(input + 1), bytes[20]);
+        second = affine_q12(b).point(input + 4);
+        mid = scale_position(second, bytes[21]);
+        third = affine_q12(c).point(input + 7);
+        right = scale_position(third, bytes[22]);
+        output = wasm_i32x4_add(wasm_i32x4_add(left, mid), right);
+        store_position(address, output);
+    }
+    if (i) {
+        result[0] = index;
+        affine_q12::store(result + 1, left);
+        affine_q12::store(result + 4, mid);
+        affine_q12::store(result + 7, right);
+        affine_q12::store(result + 10, second);
+        affine_q12::store(result + 13, third);
+        affine_q12::store(result + 16, output);
     }
     return i;
 }
